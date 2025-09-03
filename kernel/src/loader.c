@@ -23,7 +23,9 @@ uint32_t load_elf(PD *pgdir, const char *name) {
     iread(inode, elf.e_phoff + i * sizeof(ph), &ph, sizeof(ph));
     if (ph.p_type == PT_LOAD) {
       // WEEK1: Load segment to physical memory
-      // TODO();
+      iread(inode, ph.p_offset, (void*)(uintptr_t)ph.p_vaddr, ph.p_filesz);
+      memset((void*)(uintptr_t)(ph.p_vaddr + ph.p_filesz), 0, ph.p_memsz - ph.p_filesz);
+
 
       // WEEK3-virtual-memory: Load segment to virtual memory
       // TODO();
