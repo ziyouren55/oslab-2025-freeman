@@ -109,7 +109,10 @@ void irq_handle(Context *ctx) {
     exception_debug_handler(ctx);
   }
   switch (ctx->irq) {
+    case EX_SYSCALL:
   // TODO: WEEK2 handle syscall
+      do_syscall(ctx);
+      break;
   // TODO: WEEK2 handle serial and timer
   // TODO: WEEK3-virtual-memory: page fault
   // TODO: WEEK4-process-api: schedule
