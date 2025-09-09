@@ -13,6 +13,8 @@ void init_proc() {
   // WEEK1: init proc status
   pcb[0].status = RUNNING;
   // WEEK2: add ctx and kstack for interruption
+  pcb[0].kstack = (void *)(KER_MEM - PGSIZE);
+  pcb[0].ctx = &pcb[0].kstack->ctx;
   // WEEK3: add pgdir
   // WEEK5: semaphore
   // Lab2-1, set status and pgdir
@@ -26,10 +28,15 @@ proc_t *proc_alloc() {
   {
     if(pcb[i].status == UNUSED)
     {
-      memset(&pcb[i], 0,sizeof(pcb[i]));
+      proc_t *p = &pcb[i];
+      memset(p, 0,sizeof(pcb[i]));
 
-      pcb[i].status = UNINIT;
-      pcb[i].pid = next_pid++;//todo:考虑要不要维护next_pid溢出
+      p->status = UNINIT;
+      p->pid = next_pid++;//todo:考虑要不要维护next_pid溢出
+
+      p->kstack = (kstack_t *)(KER_MEM - 2 * PGSIZE);
+
+      p->ctx = &p->kstack->ctx;
 
       return &pcb[i];
     }
@@ -52,7 +59,8 @@ void proc_run(proc_t *proc) {
   // WEEK1: start os
   proc->status = RUNNING;
   curr = proc;
-  ((void(*)())curr->entry)();
+  set_tss(KSEL(SEG_KDATA), (uint32_t)STACK_TOP(proc->kstack));
+  irq_iret(proc->ctx);
 }
 
 void proc_addready(proc_t *proc) {

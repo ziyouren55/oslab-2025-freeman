@@ -68,6 +68,16 @@ void sys_sleep(int ticks) {
 
 int sys_exec(const char *path, char *const argv[]) {
   // TODO(); // WEEK2-interrupt, WEEK3-virtual-memory
+  proc_t *proc = proc_curr();
+
+  PD *pgdir = NULL;                 // WEEK2: 还没有虚拟内存，先用 NULL
+
+  if (load_user(pgdir, proc->ctx, path, (char *const *)argv) != 0) {
+    // WEEK3-virtual-memory: 如果这里曾经分配过新页目录，记得释放
+    // vm_free(pgdir);
+    return -1;
+  }
+  irq_iret(proc->ctx);
   // DEFAULT
   printf("sys_exec is not implemented yet.");
   while(1);
