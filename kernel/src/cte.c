@@ -121,6 +121,8 @@ void irq_handle(Context *ctx) {
       serial_handle();
       break;
   // TODO: WEEK3-virtual-memory: page fault
+    case EX_PF:
+      vm_pgfault(get_cr2(), ctx->err);
   // TODO: WEEK4-process-api: schedule
   default: {
     // printf("Get error irq %d\n", ctx->irq);

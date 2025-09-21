@@ -16,6 +16,7 @@ void init_proc() {
   pcb[0].kstack = (void *)(KER_MEM - PGSIZE);
   pcb[0].ctx = &pcb[0].kstack->ctx;
   // WEEK3: add pgdir
+  pcb[0].pgdir = vm_curr();
   // WEEK5: semaphore
   // Lab2-1, set status and pgdir
   // Lab2-4, init zombie_sem
@@ -34,7 +35,14 @@ proc_t *proc_alloc() {
       p->status = UNINIT;
       p->pid = next_pid++;//todo:考虑要不要维护next_pid溢出
 
-      p->kstack = (kstack_t *)(KER_MEM - 2 * PGSIZE);
+      // 1) 分配独立的页目录（复用低端恒等映射）
+      Log("proc_alloc_vm_alloc\n");
+      p->pgdir = vm_alloc();                  // 失败可直接 panic 或返回 NULL，由你风格决定:contentReference[oaicite:8]{index=8}
+      Log("proc_alloc_vm_alloc-after\n");
+      // 2) 分配独立内核栈（1 页），并把 ctx 指过去
+      p->kstack = (kstack_t *)kalloc();       // 每个进程一页内核栈（用于中断/陷入）:contentReference[oaicite:9]{index=9}
+      panic_on(p->kstack == NULL, "kstack alloc fail");
+      Log("proc_alloc_kalloc_after1\n");
 
       p->ctx = &p->kstack->ctx;
 
@@ -59,6 +67,7 @@ void proc_run(proc_t *proc) {
   // WEEK1: start os
   proc->status = RUNNING;
   curr = proc;
+  set_cr3(proc->pgdir);
   set_tss(KSEL(SEG_KDATA), (uint32_t)STACK_TOP(proc->kstack));
   irq_iret(proc->ctx);
 }

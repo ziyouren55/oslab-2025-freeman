@@ -41,16 +41,20 @@ int sys_read(int fd, void *buf, size_t count) {
 
 int sys_brk(void *addr) {
   // TODO: WEEK3-virtual-memory
-  // proc_t * proc = proc_curr();// uncomment me in WEEK3-virtual-memory
-  size_t brk = 0; // rewrite me
-  size_t new_brk = 0; // rewrite me
+  proc_t * proc = proc_curr();// uncomment me in WEEK3-virtual-memory
+  size_t brk = proc->brk; // rewrite me
+  size_t new_brk = PAGE_UP((size_t)addr); // rewrite me
   if (brk == 0) {
-    // proc_curr()->brk = new_brk; // uncomment me in WEEK3-virtual-memory
+    proc_curr()->brk = new_brk; // uncomment me in WEEK3-virtual-memory
   } else if (new_brk > brk) {
-    TODO();
+    vm_map(vm_curr(), brk, new_brk - brk, 7);
+    proc->brk = new_brk;
+    return 0;
   } else if (new_brk < brk) {
     // can just do nothing
     // recover memory, Lab 1 extend
+    proc->brk = new_brk;
+    return 0;
   }
   return 0;
 }
@@ -70,21 +74,32 @@ int sys_exec(const char *path, char *const argv[]) {
   // TODO(); // WEEK2-interrupt, WEEK3-virtual-memory
   proc_t *proc = proc_curr();
 
-  PD *pgdir = NULL;                 // WEEK2: 还没有虚拟内存，先用 NULL
+  PD *pd_new = vm_alloc();                 // WEEK2: 还没有虚拟内存，先用 NULL
 
-  if (load_user(pgdir, proc->ctx, path, (char *const *)argv) != 0) {
+  if (load_user(pd_new, proc->ctx, path, (char *const *)argv) != 0) {
     // WEEK3-virtual-memory: 如果这里曾经分配过新页目录，记得释放
-    // vm_free(pgdir);
+    vm_teardown(pd_new);
     return -1;
   }
+  PD *pd_old = proc->pgdir;
+  proc->pgdir = pd_new;
+  set_cr3(proc->pgdir); 
+  set_tss(KSEL(SEG_KDATA), (uint32_t)proc->kstack + PGSIZE);
+
+  if (pd_old) vm_teardown(pd_old);
+
   irq_iret(proc->ctx);
   // DEFAULT
   printf("sys_exec is not implemented yet.");
+  printf("sys_exec: unreachable\n");
+
   while(1);
 }
 
 int sys_getpid() {
-  TODO(); // WEEK3-virtual-memory
+  // WEEK3-virtual-memory
+  proc_t *p = proc_curr();
+  return p->pid;
 }
 
 int sys_gettid() {
