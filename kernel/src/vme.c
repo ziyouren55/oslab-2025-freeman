@@ -192,6 +192,7 @@ PD *vm_curr() {
   return (PD*)PAGE_DOWN(get_cr3());
 }
 
+//返回pgdir这一页目录下，指向va这一虚拟地址对应的PTE的指针
 PTE *vm_walkpte(PD *pgdir, size_t va, int prot) {
   // WEEK3-virtual-memory: return the pointer of PTE which match va
   // if not exist (PDE of va is empty) and prot&1, alloc PT and fill the PDE
@@ -220,6 +221,7 @@ PTE *vm_walkpte(PD *pgdir, size_t va, int prot) {
   return &pt->pte[ti];
 }
 
+//返回pgdir这一页目录下，va这一虚拟地址对应的物理地址，如果没有被映射返回NULL
 void *vm_walk(PD *pgdir, size_t va, int prot) {
   // WEEK3-virtual-memory: translate va to pa
   // if prot&1 and prot voilation ((pte->val & prot & 7) != prot), call vm_pgfault
@@ -246,6 +248,7 @@ void *vm_walk(PD *pgdir, size_t va, int prot) {
   return (void *)pa;
 }
 
+//在pgdir这一页目录下，添加虚拟地址[PAGE_DOWN(va), PAGE_UP(va+len))这一范围的映射，对应物理页通过调用kalloc分配，要求设置这些页的权限为prot。
 void vm_map(PD *pgdir, size_t va, size_t len, int prot) {
   // WEEK3-virtual-memory: map [PAGE_DOWN(va), PAGE_UP(va+len)) at pgdir, with prot
   // if have already mapped pages, just let pte->prot |= prot
@@ -271,6 +274,7 @@ void vm_map(PD *pgdir, size_t va, size_t len, int prot) {
   }
 }
 
+//在pgdir这一页目录下，取消[va, va+len)这一范围的映射，并且kfree掉它们映射的物理页。
 void vm_unmap(PD *pgdir, size_t va, size_t len) {
   // WEEK3-virtual-memory: unmap and free [va, va+len) at pgdir
   // you can just do nothing :)
@@ -290,9 +294,29 @@ void vm_unmap(PD *pgdir, size_t va, size_t len) {
   if (pgdir == vm_curr()) set_cr3(vm_curr());
 }
 
+// 复制“当前进程”的用户区 [PHY_MEM, USR_MEM) 到新页目录 pgdir
 void vm_copycurr(PD *pgdir) {
   // WEEK4-process-api: copy memory mapped in curr pd to pgdir
-  TODO();
+  PD *src = vm_curr();
+
+  for (size_t va = PHY_MEM; va < USR_MEM; va += PGSIZE) {
+    // 1) 在当前(父)页目录中探测该虚拟页是否已映射
+    PTE *src_pte = vm_walkpte(src, va, 0);
+    if (!src_pte || !(src_pte->val & PTE_P)) continue;
+
+    // 2) 按“相同权限”在子页目录建立映射（vm_map 会新分配物理页）
+    int prot = src_pte->val & 7;            // 低 3 位: P/W/U
+    vm_map(pgdir, va, PGSIZE, prot);
+
+    // 3) 找到子进程该 VA 的 PTE，取其物理页地址
+    PTE *dst_pte = vm_walkpte(pgdir, va, 0);
+    panic_on(!dst_pte || !(dst_pte->val & PTE_P), "vm_copycurr: bad dst pte");
+
+    void *dst_pa = PTE2PG(*dst_pte);
+
+    // 4) 逐页拷贝内容：源直接用父进程的 VA（当前 CR3），目的用物理地址（内核恒等映射）
+    memcpy(dst_pa, (void *)va, PGSIZE);
+  }
 }
 
 void vm_pgfault(size_t va, int errcode) {

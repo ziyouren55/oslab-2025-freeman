@@ -46,12 +46,13 @@ void irq129();
 void irqall();
 
 #define PORT_PIC_MASTER 0x20
-#define PORT_PIC_SLAVE  0xA0
-#define IRQ_SLAVE       2
+#define PORT_PIC_SLAVE 0xA0
+#define IRQ_SLAVE 2
 
-static void init_intr() {
+static void init_intr()
+{
   outb(PORT_PIC_MASTER, 0x11); // you don't need to understand this
-  outb(PORT_PIC_SLAVE, 0x11); // I don't understand either :)
+  outb(PORT_PIC_SLAVE, 0x11);  // I don't understand either :)
   outb(PORT_PIC_MASTER + 1, 32);
   outb(PORT_PIC_SLAVE + 1, 32 + 8);
   outb(PORT_PIC_MASTER + 1, 1 << 2);
@@ -60,9 +61,11 @@ static void init_intr() {
   outb(PORT_PIC_SLAVE + 1, 0x3);
 }
 
-void init_cte() {
-  for (int i = 0; i < NR_IRQ; i ++) {
-    idt[i]  = GATE32(STS_IG, KSEL(SEG_KCODE), irqall, DPL_KERN);
+void init_cte()
+{
+  for (int i = 0; i < NR_IRQ; i++)
+  {
+    idt[i] = GATE32(STS_IG, KSEL(SEG_KCODE), irqall, DPL_KERN);
   }
   idt[0] = GATE32(STS_IG, KSEL(SEG_KCODE), irq0, DPL_KERN);
   idt[1] = GATE32(STS_IG, KSEL(SEG_KCODE), irq1, DPL_KERN);
@@ -99,32 +102,41 @@ void init_cte() {
   idt[47] = GATE32(STS_IG, KSEL(SEG_KCODE), irq47, DPL_KERN);
   idt[128] = GATE32(STS_IG, KSEL(SEG_KCODE), irq128, DPL_USER);
   // TODO: WEEK4-process-api set idt[129]
+  idt[129] = GATE32(STS_IG, KSEL(SEG_KCODE), irq129, DPL_KERN);
   set_idt(idt, sizeof(idt));
   init_intr();
 }
 
-void irq_handle(Context *ctx) {
-  if (ctx->irq <= 16) {
+void irq_handle(Context *ctx)
+{
+  if (ctx->irq <= 16)
+  {
     // just ignore me now, usage is in Lab1-6
     exception_debug_handler(ctx);
   }
-  switch (ctx->irq) {
-    case EX_SYSCALL:
-  // TODO: WEEK2 handle syscall
-      do_syscall(ctx);
-      break;
-  // TODO: WEEK2 handle serial and timer
-    case T_IRQ0 + IRQ_TIMER:
-      timer_handle();
-      break;
-    case T_IRQ0 + IRQ_COM1:
-      serial_handle();
-      break;
-  // TODO: WEEK3-virtual-memory: page fault
-    case EX_PF:
-      vm_pgfault(get_cr2(), ctx->err);
+  switch (ctx->irq)
+  {
+  case EX_SYSCALL:
+    // TODO: WEEK2 handle syscall
+    do_syscall(ctx);
+    break;
+    // TODO: WEEK2 handle serial and timer
+  case T_IRQ0 + IRQ_TIMER:
+    timer_handle();
+    break;
+  case T_IRQ0 + IRQ_COM1:
+    serial_handle();
+    break;
+    // TODO: WEEK3-virtual-memory: page fault
+  case EX_PF:
+    vm_pgfault(get_cr2(), ctx->err);
+    break;
+  case EX_SCHEDULE:
+    schedule(ctx);
+    break;
   // TODO: WEEK4-process-api: schedule
-  default: {
+  default:
+  {
     // printf("Get error irq %d\n", ctx->irq);
     assert(ctx->irq >= T_IRQ0 && ctx->irq < T_IRQ0 + NR_INTR);
   }

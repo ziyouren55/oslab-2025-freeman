@@ -36,8 +36,8 @@ typedef struct proc {
   PD *pgdir; 
   size_t brk;
   // WEEK4-process-api
-  //struct proc *parent; 
-  //int child_num; 
+  struct proc *parent; 
+  int child_num; 
   //int exit_code;
   // WEEK5-semaphore
   //sem_t zombie_sem; 

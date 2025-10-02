@@ -108,6 +108,7 @@ int load_user(PD *pgdir, Context *ctx, const char *name, char *const argv[]) {
   // TODO: WEEK2 init ctx->ss and esp
   ctx->ss = USEL(SEG_UDATA);
   ctx->esp = load_arg(pgdir, argv);
+  Log("load_arg_ok\n");
   // TODO: WEEK2 load arguments
   
   ctx->eflags = 0x202; // TODO: WEEK2-interrupt change me to 0x202

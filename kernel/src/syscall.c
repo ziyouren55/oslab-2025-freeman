@@ -63,8 +63,8 @@ void sys_sleep(int ticks) {
   // TODO(); // WEEK2-interrupt
   uint32_t beg_tick = get_tick();
   while(get_tick() - beg_tick <= ticks){
-    sti(); hlt(); cli(); // chage to me in WEEK2-interrupt
-    // proc_yield(); // change to me in WEEK4-process-api
+    // sti(); hlt(); cli(); // chage to me in WEEK2-interrupt
+    proc_yield(); // change to me in WEEK4-process-api
     // thread_yield();
   }
   return;
@@ -111,7 +111,13 @@ void sys_yield() {
 }
 
 int sys_fork() {
-  TODO(); // WEEK4-process-api
+  // WEEK4-process-api
+  proc_t *child = proc_alloc();
+  if (!child) return -1;
+
+  proc_copycurr(child);
+  proc_addready(child);
+  return child->pid;
 }
 
 void sys_exit(int status) {
@@ -119,12 +125,14 @@ void sys_exit(int status) {
 }
 
 void sys_exit_group(int status) {
-  TODO();
   // WEEK4 process api
+  while (1) proc_yield();
 }
 
 int sys_wait(int *status) {
-  TODO(); // WEEK4 process api
+  // WEEK4 process api
+  sys_sleep(250);
+  return 0;
 }
 
 int sys_sem_open(int value) {

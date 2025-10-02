@@ -17,6 +17,8 @@ void init_proc() {
   pcb[0].ctx = &pcb[0].kstack->ctx;
   // WEEK3: add pgdir
   pcb[0].pgdir = vm_curr();
+  pcb[0].child_num = 0;
+  pcb[0].parent = NULL;
   // WEEK5: semaphore
   // Lab2-1, set status and pgdir
   // Lab2-4, init zombie_sem
@@ -46,6 +48,9 @@ proc_t *proc_alloc() {
 
       p->ctx = &p->kstack->ctx;
 
+      p->parent = NULL;
+      p->child_num = 0;
+
       return &pcb[i];
     }
   }
@@ -74,7 +79,7 @@ void proc_run(proc_t *proc) {
 
 void proc_addready(proc_t *proc) {
   // WEEK4-process-api: mark proc READY
-  TODO();
+  proc->status = READY;
 }
 
 void proc_yield() {
@@ -83,12 +88,30 @@ void proc_yield() {
   INT(0x81);
 }
 
+//复制当前进程的地址空间和上下文的状态到proc这个进程中
 void proc_copycurr(proc_t *proc) {
   // WEEK4-process-api: copy curr proc
   // WEEK5-semaphore: dup opened usems
   // Lab3-1: dup opened files
   // Lab3-2: dup cwd
-  // TODO();
+  // 1) 基准信息
+  proc_t *parent = proc_curr();
+
+  // 2) 复制用户地址空间：把父进程在 [PHY_MEM, USR_MEM) 已映射的页
+  //    按相同权限逐页克隆到 child->pgdir
+  vm_copycurr(proc->pgdir);
+
+  // 3) 复制“返回用户态”的中断上下文（保存在各自内核栈顶的 Context）
+  //    - 结构体整体拷贝；子进程的 fork 返回值需置 0
+  *proc->ctx = *parent->ctx;
+  proc->ctx->eax = 0;           // 子进程从 fork 返回 0
+
+  // 4) 复制与进程内存相关的元数据（如 brk）
+  proc->brk = parent->brk;
+
+  // 5) 父子关系
+  proc->parent = parent;
+  parent->child_num++;
 }
 
 void proc_makezombie(proc_t *proc, int exitcode) {
@@ -134,5 +157,33 @@ file_t *proc_getfile(proc_t *proc, int fd) {
 
 void schedule(Context *ctx) {
   // WEEK4-process-api: save ctx to curr->ctx, then find a READY proc and run it
-  TODO();
+  proc_t *curr = proc_curr();
+  curr->ctx = (void *)ctx;
+
+// 2) 在线内轮询找下一个 READY 的进程（从 c 的后一项开始）
+  proc_t *next = curr;
+  int cur_idx = (int)(curr - pcb);                  // c 在 pcb[] 中的下标
+  if (cur_idx < 0 || cur_idx >= PROC_NUM) cur_idx = 0;  // 兜底
+
+  for (int step = 1; step <= PROC_NUM; ++step) {
+    int idx = (cur_idx + step) % PROC_NUM;
+    proc_t *p = &pcb[idx];
+    if (p != curr && p->status == READY) {
+      next = p;
+      break;
+    }
+  }
+
+  // 3) 没有可切换对象：继续当前（iret 回到 int$0x81 的下一条）
+  if (next == curr) {
+    curr->status = RUNNING;
+    Log("running");
+    return;
+  }
+
+  // 4) 切换到 next：标记 RUNNING，然后用它的 ctx 直接 iret（不返回）
+  next->status = RUNNING;
+  proc_run(next);   // 内部已 set_cr3 / set_tss / irq_iret；不会返回
+
+  __builtin_unreachable();
 }
