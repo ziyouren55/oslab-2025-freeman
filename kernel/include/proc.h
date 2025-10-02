@@ -38,7 +38,7 @@ typedef struct proc {
   // WEEK4-process-api
   struct proc *parent; 
   int child_num; 
-  //int exit_code;
+  int exit_code;
   // WEEK5-semaphore
   //sem_t zombie_sem; 
   //usem_t *usems[MAX_USEM];

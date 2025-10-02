@@ -60,8 +60,28 @@ proc_t *proc_alloc() {
 
 void proc_free(proc_t *proc) {
   // WEEK3-virtual-memory: free proc's pgdir and kstack and mark it UNUSED
+  proc_t *p = proc;
 
-  TODO();
+
+  if (p->pgdir) {
+    vm_teardown(p->pgdir);
+    p->pgdir = NULL;
+  }
+  // 2) 回收内核栈
+  if (p->kstack) {
+    kfree(p->kstack);
+    p->kstack = NULL;
+  }
+  // 3) 清理上下文指针等元数据
+  p->ctx       = NULL;
+  p->pid       = -1;
+  p->brk       = 0;
+  p->exit_code = 0;
+  p->parent    = NULL;
+  p->child_num = 0;
+
+  // 4) 最后把状态置 UNUSED，释放 PCB 槽位
+  p->status = UNUSED;
 }
 
 proc_t *proc_curr() {
@@ -102,8 +122,7 @@ void proc_copycurr(proc_t *proc) {
   vm_copycurr(proc->pgdir);
 
   // 3) 复制“返回用户态”的中断上下文（保存在各自内核栈顶的 Context）
-  //    - 结构体整体拷贝；子进程的 fork 返回值需置 0
-  *proc->ctx = *parent->ctx;
+  *proc->ctx = parent->kstack->ctx;//notify:这里引发了bug，详见issue
   proc->ctx->eax = 0;           // 子进程从 fork 返回 0
 
   // 4) 复制与进程内存相关的元数据（如 brk）
@@ -121,12 +140,25 @@ void proc_makezombie(proc_t *proc, int exitcode) {
 
   // Lab3-1: close opened files
   // Lab3-2: close cwd
-  TODO();
+  proc->status    = ZOMBIE;
+  proc->exit_code = exitcode;
+
+  // 2) 孤儿处理（必做版本：把所有孩子的 parent 置 NULL）
+  for (int i = 0; i < PROC_NUM; i++) {
+    if (pcb[i].status != UNUSED && pcb[i].parent == proc) {
+      pcb[i].parent = NULL;
+    }
+  }
 }
 
 proc_t *proc_findzombie(proc_t *proc) {
   // WEEK4-process-api: find a ZOMBIE whose parent is proc, return NULL if none
-  TODO();
+  for (int i = 0; i < PROC_NUM; i++) {
+    if (pcb[i].status == ZOMBIE && pcb[i].parent == proc) {
+      return &pcb[i];
+    }
+  }
+  return NULL;
 }
 
 void proc_block() {

@@ -31,10 +31,10 @@ void init_user_and_go()
   proc_t *proc = proc_alloc();
   assert(proc);
   // 1. without args
-  static char *argv[] = {"sh1", NULL};
+  static char *argv[] = {"sh", NULL};
   Log("proc_run_be\n");
 
-  assert(load_user(proc->pgdir, proc->ctx, "sh1", argv) == 0);
+  assert(load_user(proc->pgdir, proc->ctx, "sh", argv) == 0);
   proc_addready(proc);
   sti();
   while (1)

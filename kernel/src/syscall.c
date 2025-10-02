@@ -126,13 +126,38 @@ void sys_exit(int status) {
 
 void sys_exit_group(int status) {
   // WEEK4 process api
-  while (1) proc_yield();
+  proc_t *cur = proc_curr();
+  // 第一次“死亡”：转僵尸，不在此时释放资源（仍在使用自己的地址空间/内核栈）
+  proc_makezombie(cur, status);
+
+  // 主动让度到调度：以后不再被调度（READY/ RUNNING 之外），执行流终结
+  INT(0x81);
+  assert(0 && "unreachable after exit_group");
 }
 
 int sys_wait(int *status) {
   // WEEK4 process api
-  sys_sleep(250);
-  return 0;
+  proc_t *cur = proc_curr();
+
+  // 若没有任何子进程，直接返回 -1
+  if (cur->child_num == 0) return -1;
+
+  while (1) {
+    proc_t *z = proc_findzombie(cur);
+    if (z) {
+      int pid = z->pid;
+      if (status) *status = z->exit_code;
+
+      // 回收僵尸进程的资源与 PCB 槽位
+      proc_free(z);
+      // 父进程子数减一
+      if (cur->child_num > 0) cur->child_num--;
+
+      return pid;
+    }
+    // 仍无子僵尸：让度 CPU，等待别的进程推进（例如子进程退出）
+    proc_yield();
+  }
 }
 
 int sys_sem_open(int value) {
