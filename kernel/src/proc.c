@@ -20,6 +20,7 @@ void init_proc() {
   pcb[0].child_num = 0;
   pcb[0].parent = NULL;
   // WEEK5: semaphore
+  sem_init(&pcb[0].zombie_sem, 0);
   // Lab2-1, set status and pgdir
   // Lab2-4, init zombie_sem
   // Lab3-2, set cwd
@@ -50,6 +51,9 @@ proc_t *proc_alloc() {
 
       p->parent = NULL;
       p->child_num = 0;
+      sem_init(&p->zombie_sem,0);
+
+      for (int i = 0; i < MAX_USEM; ++i) p->usems[i] = NULL;
 
       return &pcb[i];
     }
@@ -131,6 +135,12 @@ void proc_copycurr(proc_t *proc) {
   // 5) 父子关系
   proc->parent = parent;
   parent->child_num++;
+
+  // 6) sem拷贝/增加引用值
+  for (int i = 0; i < MAX_USEM; ++i) {
+    proc->usems[i] = parent->usems[i];
+    if (proc->usems[i]) usem_dup(proc->usems[i]);
+  }
 }
 
 void proc_makezombie(proc_t *proc, int exitcode) {
@@ -148,6 +158,19 @@ void proc_makezombie(proc_t *proc, int exitcode) {
     if (pcb[i].status != UNUSED && pcb[i].parent == proc) {
       pcb[i].parent = NULL;
     }
+  }
+
+  //清空usems
+  for (int i = 0; i < MAX_USEM; ++i) {
+    if (proc->usems[i]) {
+      usem_close(proc->usems[i]);
+      proc->usems[i] = NULL;
+    }
+  }
+
+  //唤醒父进程
+  if (proc->parent) {
+  sem_v(&proc->parent->zombie_sem);
   }
 }
 
@@ -169,12 +192,16 @@ void proc_block() {
 
 int proc_allocusem(proc_t *proc) {
   // WEEK5: find a free slot in proc->usems, return its index, or -1 if none
-  TODO();
+  for (int id = 0; id < MAX_USEM; ++id) {
+    if (proc->usems[id] == NULL) return id;
+  }
+  return -1; // 编号空间满
 }
 
 usem_t *proc_getusem(proc_t *proc, int sem_id) {
   // WEEK5: return proc->usems[sem_id], or NULL if sem_id out of bound
-  TODO();
+  if (!proc || sem_id < 0 || sem_id >= MAX_USEM) return NULL;
+  return proc->usems[sem_id];
 }
 
 int proc_allocfile(proc_t *proc) {

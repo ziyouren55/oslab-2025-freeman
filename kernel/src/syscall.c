@@ -142,38 +142,70 @@ int sys_wait(int *status) {
   // 若没有任何子进程，直接返回 -1
   if (cur->child_num == 0) return -1;
 
-  while (1) {
-    proc_t *z = proc_findzombie(cur);
-    if (z) {
-      int pid = z->pid;
-      if (status) *status = z->exit_code;
+  // 用信号量等待“至少一个子变僵尸”
+  // 若已有僵尸：P 直接通过（value--）；若没有：P 会阻塞，等子 exit 时 V 唤醒
+  sem_p(&cur->zombie_sem);
 
-      // 回收僵尸进程的资源与 PCB 槽位
-      proc_free(z);
-      // 父进程子数减一
-      if (cur->child_num > 0) cur->child_num--;
+  // 走到这里，一定存在至少一个僵尸子
+  proc_t *z = proc_findzombie(cur);
+  assert(z && z->status == ZOMBIE);
 
-      return pid;
-    }
-    // 仍无子僵尸：让度 CPU，等待别的进程推进（例如子进程退出）
-    proc_yield();
-  }
+  int pid = z->pid;
+  if (status) *status = z->exit_code;
+
+  // 回收僵尸进程的资源与 PCB 槽位
+  proc_free(z);
+  // 父进程子数减一
+  if (cur->child_num > 0) cur->child_num--;
+
+  return pid;
 }
 
+// 打开一个初值为value的用户信号量，成功返回其编号，失败返回-1
 int sys_sem_open(int value) {
-  TODO(); // WEEK5-semaphore
+  // WEEK5-semaphore
+  proc_t *cur = proc_curr();
+  if (!cur) return -1;
+  int id = proc_allocusem(cur);
+  if (id < 0) return -1;
+  usem_t *u = usem_alloc(value);
+  if (!u) return -1;
+  cur->usems[id] = u;
+  return id;
 }
 
+// P编号为sem_id对应的信号量，成功返回0，失败（信号量不存在）返回-1
 int sys_sem_p(int sem_id) {
-  TODO(); // WEEK5-semaphore
+  // WEEK5-semaphore
+  proc_t *cur = proc_curr();
+  if (!cur) return -1;
+  usem_t *u = proc_getusem(cur, sem_id);
+  if (!u) return -1;
+  sem_p(&u->sem);
+  return 0;
 }
 
+// 同上，不过是V
 int sys_sem_v(int sem_id) {
-  TODO(); // WEEK5-semaphore
+  // WEEK5-semaphore
+  proc_t *cur = proc_curr();
+  if (!cur) return -1;
+  usem_t *u = proc_getusem(cur, sem_id);
+  if (!u) return -1;
+  sem_v(&u->sem);
+  return 0;
 }
 
+// 同上，不过是关闭，关闭后该进程不能再使用该信号量
 int sys_sem_close(int sem_id) {
-  TODO(); // WEEK5-semaphore
+  // WEEK5-semaphore
+  proc_t *cur = proc_curr();
+  if (!cur) return -1;
+  usem_t *u = proc_getusem(cur, sem_id);
+  if (!u) return -1;
+  usem_close(u);
+  cur->usems[sem_id] = NULL;
+  return 0;
 }
 
 int sys_open(const char *path, int mode) {
