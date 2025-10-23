@@ -236,7 +236,7 @@ void schedule(Context *ctx) {
   // 3) 没有可切换对象：继续当前（iret 回到 int$0x81 的下一条）
   if (next == curr) {
     curr->status = RUNNING;
-    Log("running");
+    // Log("running");
     return;
   }
 

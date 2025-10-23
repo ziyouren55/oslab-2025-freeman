@@ -11,7 +11,7 @@
 #define KALLOC_PTE_GUARD 0   // 空闲页 P=0（访问即 #PF），稳定后再开
 #endif
 
-
+static size_t pm_ref[PHY_MEM / PGSIZE];   // 物理页引用计数
 static TSS32 tss;
 
 void init_gdt() {
@@ -93,20 +93,22 @@ void init_page() {
   // WEEK3-virtual-memory: init free memory at [KER_MEM, PHY_MEM), a heap for kernel
   /* ========== 任务2 TODO #1：初始化内核堆（空闲页链表） ========== */
   free_list = NULL;
-for (uint32_t pa = KER_MEM; pa + PGSIZE <= PHY_MEM; pa += PGSIZE) {
-  FreePage *pg = (FreePage *)pa;
+  for (uint32_t pa = KER_MEM; pa + PGSIZE <= PHY_MEM; pa += PGSIZE) {
+    FreePage *pg = (FreePage *)pa;
 
-  guard_mark_free(pa);          // 1) 写毒
-  pg->next = free_list;         // 2) 连接链表（此时 P 仍=1，安全）
-  free_list = pg;
+    guard_mark_free(pa);          // 1) 写毒
+    pg->next = free_list;         // 2) 连接链表（此时 P 仍=1，安全）
+    free_list = pg;
 
+  #ifdef KALLOC_PTE_GUARD
+    pte_of_pa(pa)->val &= ~PTE_P; // 3) 清 P（不立刻刷）
+  #endif
+  }
 #ifdef KALLOC_PTE_GUARD
-  pte_of_pa(pa)->val &= ~PTE_P; // 3) 清 P（不立刻刷）
+  set_cr3(&kpd);                  // 4) 批量改完统一刷一次 TLB
 #endif
-}
-#ifdef KALLOC_PTE_GUARD
-set_cr3(&kpd);                  // 4) 批量改完统一刷一次 TLB
-#endif
+
+  memset(pm_ref, 0, sizeof(pm_ref));
 }
 
 void *kalloc() {
@@ -122,9 +124,11 @@ void *kalloc() {
   guard_mark_used(pa);             // 若启用 P 位防护：先开 P=1|W 并刷新 TLB
   // 可选：为防“脏数据泄露”，把新页清 0；调试期也可以保留 0xCC 让错误更明显
   // memset(pg, 0, PGSIZE);
+  if(pa) pm_ref[pa / PGSIZE] =  1;
 
   free_list = pg->next;
   Log("kalloc_guard-after\n");
+
   return (void *)pg;
 }
 
@@ -132,20 +136,27 @@ void kfree(void *ptr) {
   // WEEK3-virtual-memory: free a page to kernel heap
   // you can just do nothing :)
   uint32_t pa = (uint32_t)ptr;
-  // 基本健壮性检查
-  panic_on((pa & (PGSIZE - 1)) != 0, "kfree: ptr not page-aligned");
-  panic_on(pa < KER_MEM || pa >= PHY_MEM, "kfree: ptr out of kernel heap range");
+  if(pm_ref[pa / PGSIZE] == 0){
+    Log("pm_ref == 0");
+    return;
+  }
+  if(--pm_ref[pa / PGSIZE] == 0)
+  {
+      // 基本健壮性检查
+    panic_on((pa & (PGSIZE - 1)) != 0, "kfree: ptr not page-aligned");
+    panic_on(pa < KER_MEM || pa >= PHY_MEM, "kfree: ptr out of kernel heap range");
 
-  FreePage *pg = (FreePage *)pa;
+    FreePage *pg = (FreePage *)pa;
 
-  guard_mark_free(pa);          // 1) 写毒
-  pg->next = free_list;         // 2) 连接链表
-  free_list = pg;
+    guard_mark_free(pa);          // 1) 写毒
+    pg->next = free_list;         // 2) 连接链表
+    free_list = pg;
 
-#ifdef KALLOC_PTE_GUARD
-  pte_of_pa(pa)->val &= ~PTE_P; // 3) 清 P
-  set_cr3(vm_curr());                // 4) 单页释放：当场刷 TLB
-#endif
+  #ifdef KALLOC_PTE_GUARD
+    pte_of_pa(pa)->val &= ~PTE_P; // 3) 清 P
+    set_cr3(vm_curr());                // 4) 单页释放：当场刷 TLB
+  #endif
+  }
 }
 
 PD *vm_alloc() {
@@ -271,6 +282,9 @@ void vm_map(PD *pgdir, size_t va, size_t len, int prot) {
       // memset(page, 0, PGSIZE);
       pte->val = MAKE_PTE(page, prot & 7);
     }
+    Log("pte->r_w = %d\n",pte->read_write);
+    pte->cow = pte->read_write;
+    Log("pte->cow = %d\n",pte->cow);
   }
 }
 
@@ -301,26 +315,124 @@ void vm_copycurr(PD *pgdir) {
 
   for (size_t va = PHY_MEM; va < USR_MEM; va += PGSIZE) {
     // 1) 在当前(父)页目录中探测该虚拟页是否已映射
-    PTE *src_pte = vm_walkpte(src, va, 0);
-    if (!src_pte || !(src_pte->val & PTE_P)) continue;
+    PTE *sp = vm_walkpte(src, va, 0);
+    if (!sp || !(sp->val & PTE_P)) continue;
 
-    // 2) 按“相同权限”在子页目录建立映射（vm_map 会新分配物理页）
-    int prot = src_pte->val & 7;            // 低 3 位: P/W/U
-    vm_map(pgdir, va, PGSIZE, prot);
+    // 取源物理页
+    uintptr_t pa = (uintptr_t)(sp->val & ~0xFFFu);
+    uint8_t orig_w = sp->cow ? 1 : ((sp->val & PTE_W) || sp->read_write);
+
+    // 子进程确保有 PTE 槽位（会创建页表页，但不会分配数据页）
+    int prot = PTE_P | (sp->val & PTE_U) | (orig_w ? PTE_W : 0);     // 只保留 P/U，W 由 COW 恢复
 
     // 3) 找到子进程该 VA 的 PTE，取其物理页地址
-    PTE *dst_pte = vm_walkpte(pgdir, va, 0);
-    panic_on(!dst_pte || !(dst_pte->val & PTE_P), "vm_copycurr: bad dst pte");
+    PTE *dp = vm_walkpte(pgdir, va, prot);
+    panic_on(!dp, "vm_copycurr: bad dst pte");
 
-    void *dst_pa = PTE2PG(*dst_pte);
+    sp->cow = orig_w;
+    dp->cow = orig_w;
 
-    // 4) 逐页拷贝内容：源直接用父进程的 VA（当前 CR3），目的用物理地址（内核恒等映射）
-    memcpy(dst_pa, (void *)va, PGSIZE);
+    // 子进程直接指向同一物理页，W=0
+    dp->val = (pa & ~0xFFFu) | (PTE_P | (sp->val & PTE_U));
+    dp->read_write = 0;
+    // 记录原始写权限到 cow（来自父 PTE 的“真实写权限”）
+    dp->cow = sp->cow;
+
+    pm_ref[pa / PGSIZE]++;
+
+    sp->read_write = 0;
+    sp->val &= ~PTE_W;
+  }
+  // 2) 共享内存区：USR_MEM ~ VIR_MEM 共享同一物理页（不再分配）
+  for (uintptr_t va = USR_MEM; va < VIR_MEM; va += PGSIZE) {
+    PTE *sp = vm_walkpte(src, va, 0);
+    if (!sp || !(sp->val & PTE_P)) continue;
+
+    uintptr_t pa = (uintptr_t)(sp->val & ~0xFFFu);
+    pm_ref[pa / PGSIZE]++;  // 增加物理页引用计数
+
+    // 在 dst 创建/获取该 VA 的 PTE（只建 PT，不分配数据页）
+    // 用 prot = P|U|(W 视需要)；共享区通常要求可写
+    int prot = PTE_P | PTE_U | ((sp->val & PTE_W) ? PTE_W : 0);
+    PTE *dp = vm_walkpte(pgdir, va, prot);     // 仅创建 PT & 设置 PDE 权限
+    panic_on(!dp, "vm_copycurr: no dst pte slot");
+
+    dp->val = (pa & ~0xFFFu) | (prot & 7);   // 直接把同一物理页填进去
   }
 }
 
 void vm_pgfault(size_t va, int errcode) {
+  // 对齐到页首，防止取到相邻页的 PTE
+  va = PAGE_DOWN(va);
+
+  if (errcode & 2) { // write error
+    PD  *pgdir = vm_curr();
+    PTE *pte   = vm_walkpte(pgdir, va, 0);
+
+    // ===== Cases that are not real COW: goto bad =====
+    // 1) 没有 PTE 或者页本身就不在 (非 present)
+    // 2) 当前就是可写（不应产生写错）
+    // 3) cow==0（说明原本就不可写，属于真正保护错误）
+    if (!pte){
+      goto bad;
+    }
+    if(!(pte->val & PTE_P)) {
+      goto bad;
+    }
+    if(pte->read_write){
+      goto bad;
+    }
+    if(!pte->cow){
+      goto bad;
+    }
+
+    // ===== Copy on Write =====
+    // 共享的老物理页
+    uintptr_t old_pa = (uintptr_t)(pte->val & ~0xFFFu);
+
+    if (pm_ref[old_pa / PGSIZE] > 1) {
+      // 多进程共享：分配新页并复制
+      void *new_pg = kalloc();
+      panic_on(new_pg == NULL, "pgfault: no page for COW");
+
+      // 内核恒等映射，直接用物理地址 memcpy
+      memcpy(new_pg, (void *)old_pa, PGSIZE);
+
+      // 更新 PTE 指向新物理页，并恢复写权限
+      pte->val = MAKE_PTE(new_pg, (pte->val & 7) | PTE_W);
+      pte->read_write = 1;   // 恢复可写
+      // cow 保留为 1 表示该页“原本可写”（保留与否都不影响功能）
+
+      // 旧页引用计数减一（新页的 ref 已由 kalloc 置为 1）
+      pm_ref[old_pa / PGSIZE]--;
+    } else {
+      // 只有本进程在用：无需复制，直接恢复写权限
+      pte->val |= PTE_W;
+      pte->read_write = 1;
+      // cow 也可以保留为 1
+    }
+  } else {
+    goto bad;
+  }
+
+  // 刷 TLB
+  set_cr3(vm_curr());
+  return;
+
+bad:
+  // PD  *pgdir = vm_curr();
+  // int di = ADDR2DIR(va);
+  // PDE *pde = &pgdir->pde[di];
+  // PTE *pte = vm_walkpte(pgdir, va, 0);
+
+  // uint32_t pde_val = pde ? pde->val : 0;
+  // uint32_t pte_val = pte ? pte->val : 0;
   printf("pagefault @ 0x%p, errcode = %d\n", va, errcode);
+  // Log("pf @%p err=%d | PDE:%08x P=%d W=%d U=%d | PTE:%08x P=%d W=%d U=%d cow=%d | ref=%zu\n",
+  //      (void*)va, errcode,
+  //      pde_val, !!(pde_val & PTE_P), !!(pde_val & PTE_W), !!(pde_val & PTE_U),
+  //      pte_val, !!(pte_val & PTE_P), pte ? pte->read_write : -1, !!(pte_val & PTE_U), pte ? pte->cow : -1,
+  //      pte ? pm_ref[(pte_val & ~0xFFFu)/PGSIZE] : 0);
   panic("pgfault");
 }
 

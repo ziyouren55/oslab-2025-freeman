@@ -50,7 +50,7 @@ void philosopher(int id) {
     P(mutex);
     while(monitor_ptr->forks[lhf] || monitor_ptr->forks[rhf]) {
         cv_wait(cv, mutex);
-        P(mutex);
+        // P(mutex);
     }
     monitor_ptr->forks[lhf] = 1;
     monitor_ptr->forks[rhf] = 1;

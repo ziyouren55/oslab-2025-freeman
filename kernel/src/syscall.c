@@ -239,11 +239,22 @@ int sys_unlink(const char *path) {
 // optional syscall
 
 void *sys_mmap() {
-  TODO();
+  PD *pgdir = vm_curr();
+  for (uintptr_t va = USR_MEM; va < VIR_MEM; va += PGSIZE) {
+    PTE *pte = vm_walkpte(pgdir, va, 0);
+    if (!pte || !pte->present) {
+      // 为该虚拟页分配物理页并建立映射（用户可读写）
+      vm_map(pgdir, va, PGSIZE, 7);
+      return (void *)va;
+    }
+  }
+  return NULL;  // 没有空位
 }
 
 void sys_munmap(void *addr) {
-  TODO();
+  PD *pgdir = vm_curr();
+  uintptr_t va = (uintptr_t)addr & ~(PGSIZE - 1);
+  vm_unmap(pgdir, va, PGSIZE);  // 内部会触发相应的 kfree/引用计数--
 }
 
 int sys_clone(int (*entry)(void*), void *stack, void *arg, void (*ret_entry)(void)){
@@ -263,23 +274,70 @@ int sys_kill(int pid) {
 }
 
 int sys_cv_open() {
-  TODO();
+    // 创建条件变量，等价于创建一个初始值为0的用户信号量
+  proc_t *cur = proc_curr();
+  if (!cur) return -1;
+  int id = proc_allocusem(cur);
+  if (id < 0) return -1;
+
+  usem_t *cv = usem_alloc(0); // 初始值为0，用作条件变量
+  if (!cv) return -1;
+  cur->usems[id] = cv;
+  return id;
 }
 
 int sys_cv_wait(int cv_id, int sem_id) {
-  TODO();
+  // 释放互斥锁 sem_id，在条件变量 cv_id 上等待；醒来后重新获取 sem_id
+  proc_t *cur = proc_curr();
+  if (!cur) return -1;
+
+  usem_t *cv = proc_getusem(cur, cv_id);
+  usem_t *mutex = proc_getusem(cur, sem_id);
+  if (!cv || !mutex) return -1;
+
+  sem_v(&mutex->sem);  // 释放互斥锁
+  sem_p(&cv->sem);     // 等待条件变量
+  sem_p(&mutex->sem);  // 被唤醒后重新获得锁
+  return 0;
 }
 
 int sys_cv_sig(int cv_id) {
-  TODO();
+  // 唤醒一个等待在该条件变量上的进程
+  proc_t *cur = proc_curr();
+  if (!cur) return -1;
+
+  usem_t *cv = proc_getusem(cur, cv_id);
+  if (!cv) return -1;
+
+  sem_v(&cv->sem);
+  return 0;
 }
 
 int sys_cv_sigall(int cv_id) {
-  TODO();
+  proc_t *cur = proc_curr();
+  if (!cur) return -1;
+
+  usem_t *cv = proc_getusem(cur, cv_id);
+  if (!cv) return -1;
+
+  // 当 sem->value < 0 时，表示有等待者
+  while (cv->sem.value < 0) {
+    sem_v(&cv->sem);
+  }
+  return 0;
 }
 
 int sys_cv_close(int cv_id) {
-  TODO();
+  // 关闭条件变量
+  proc_t *cur = proc_curr();
+  if (!cur) return -1;
+
+  usem_t *cv = proc_getusem(cur, cv_id);
+  if (!cv) return -1;
+
+  usem_close(cv);
+  cur->usems[cv_id] = NULL;
+  return 0;
 }
 
 int sys_pipe(int fd[2]) {

@@ -11,6 +11,7 @@ void init() {
 
   /* init shared memory */
   waiting_ptr = mmap();
+  *waiting_ptr = 0; 
 
   /* init semaphores */
   customers = sem_open(0);
