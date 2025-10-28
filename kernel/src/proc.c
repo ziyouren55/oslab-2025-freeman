@@ -11,6 +11,7 @@ static proc_t *curr = &pcb[0];
 
 void init_proc() {
   // WEEK1: init proc status
+  pcb[0].pid = 0;
   pcb[0].status = RUNNING;
   // WEEK2: add ctx and kstack for interruption
   pcb[0].kstack = (void *)(KER_MEM - PGSIZE);
@@ -21,6 +22,11 @@ void init_proc() {
   pcb[0].parent = NULL;
   // WEEK5: semaphore
   sem_init(&pcb[0].zombie_sem, 0);
+
+  pcb[0].tgid = pcb[0].pid;
+  pcb[0].thread_num = 1;
+  pcb[0].group_leader = &pcb[0];
+  pcb[0].thread_group = NULL;
   // Lab2-1, set status and pgdir
   // Lab2-4, init zombie_sem
   // Lab3-2, set cwd
@@ -54,6 +60,11 @@ proc_t *proc_alloc() {
       sem_init(&p->zombie_sem,0);
 
       for (int i = 0; i < MAX_USEM; ++i) p->usems[i] = NULL;
+
+      p->tgid = p->pid;
+      p->thread_num   = 1;
+      p->group_leader = p;
+      p->thread_group = NULL;
 
       return &pcb[i];
     }
@@ -192,16 +203,19 @@ void proc_block() {
 
 int proc_allocusem(proc_t *proc) {
   // WEEK5: find a free slot in proc->usems, return its index, or -1 if none
+  proc_t *leader = proc && proc->group_leader ? proc->group_leader : proc;
+  if (!leader) return -1;
   for (int id = 0; id < MAX_USEM; ++id) {
-    if (proc->usems[id] == NULL) return id;
+    if (leader->usems[id] == NULL) return id;
   }
   return -1; // 编号空间满
 }
 
 usem_t *proc_getusem(proc_t *proc, int sem_id) {
   // WEEK5: return proc->usems[sem_id], or NULL if sem_id out of bound
-  if (!proc || sem_id < 0 || sem_id >= MAX_USEM) return NULL;
-  return proc->usems[sem_id];
+  proc_t *leader = proc && proc->group_leader ? proc->group_leader : proc;
+  if (!leader || sem_id < 0 || sem_id >= MAX_USEM) return NULL;
+  return leader->usems[sem_id];
 }
 
 int proc_allocfile(proc_t *proc) {
@@ -245,4 +259,48 @@ void schedule(Context *ctx) {
   proc_run(next);   // 内部已 set_cr3 / set_tss / irq_iret；不会返回
 
   __builtin_unreachable();
+}
+
+
+void thread_free(proc_t *thread) {
+  if (!thread) return;
+
+  proc_t *leader = thread->group_leader ? thread->group_leader : thread;
+
+  // 不在这里回收 leader（leader 代表进程，资源都挂在 leader）
+  if (thread == leader) return;
+
+  // 从 leader 的线程链表中摘除
+  proc_t **pp = &leader->thread_group;
+  while (*pp) {
+    if (*pp == thread) {
+      *pp = thread->thread_group;  // 跳过当前节点
+      break;
+    }
+    pp = &(*pp)->thread_group;
+  }
+
+  // 线程数减一（保护性写法）
+  if (leader->thread_num > 0) leader->thread_num--;
+
+  // 回收该线程的内核栈与清理控制块；不动 pgdir/usems 等进程资源
+  if (thread->kstack) {
+    kfree(thread->kstack);
+    thread->kstack = NULL;
+  }
+
+  thread->ctx          = NULL;
+  thread->parent       = NULL;
+  thread->child_num    = 0;
+  thread->exit_code    = 0;
+
+  // 线程归属信息清空
+  thread->tgid         = 0;
+  thread->group_leader = NULL;
+  thread->thread_group = NULL;
+
+  // 不释放线程的 pgdir（与 leader 共享）
+  // 将 PCB 槽位标记为空闲
+  thread->pid    = -1;
+  thread->status = UNUSED;
 }

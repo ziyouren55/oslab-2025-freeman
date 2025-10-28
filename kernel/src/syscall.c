@@ -41,19 +41,19 @@ int sys_read(int fd, void *buf, size_t count) {
 
 int sys_brk(void *addr) {
   // TODO: WEEK3-virtual-memory
-  proc_t * proc = proc_curr();// uncomment me in WEEK3-virtual-memory
-  size_t brk = proc->brk; // rewrite me
+  proc_t *leader = proc_curr()->group_leader;// uncomment me in WEEK3-virtual-memory
+  size_t brk = leader->brk; // rewrite me
   size_t new_brk = PAGE_UP((size_t)addr); // rewrite me
   if (brk == 0) {
-    proc_curr()->brk = new_brk; // uncomment me in WEEK3-virtual-memory
+    leader->brk = new_brk; // uncomment me in WEEK3-virtual-memory
   } else if (new_brk > brk) {
     vm_map(vm_curr(), brk, new_brk - brk, 7);
-    proc->brk = new_brk;
+    leader->brk = new_brk;
     return 0;
   } else if (new_brk < brk) {
     // can just do nothing
     // recover memory, Lab 1 extend
-    proc->brk = new_brk;
+    leader->brk = new_brk;
     return 0;
   }
   return 0;
@@ -99,11 +99,12 @@ int sys_exec(const char *path, char *const argv[]) {
 int sys_getpid() {
   // WEEK3-virtual-memory
   proc_t *p = proc_curr();
-  return p->pid;
+  return p->tgid;
 }
 
 int sys_gettid() {
-  TODO(); // Lab2-1
+  proc_t *p = proc_curr();
+  return p->pid; // Lab2-1
 }
 
 void sys_yield() {
@@ -121,14 +122,41 @@ int sys_fork() {
 }
 
 void sys_exit(int status) {
-  TODO();
+  proc_t *cur = proc_curr();
+  proc_t *leader = cur->group_leader ? cur->group_leader : cur;
+
+  if (cur != leader) {
+    // 普通线程：只退出自己
+    if (leader->thread_num > 0) leader->thread_num--;
+    proc_makezombie(cur, status);
+    INT(0x81);
+    assert(0 && "unreachable after thread_exit");
+  } else {
+    // 主线程：需要等所有其它线程都退出后再统一回收
+    while (leader->thread_num > 1) {
+      proc_yield();
+    }
+    // 此时仅剩主线程自己
+    // 回收进程（主线程）资源并变僵尸
+    proc_makezombie(leader, status);
+    INT(0x81);
+    assert(0 && "unreachable after main thread_exit");
+  }
 }
 
 void sys_exit_group(int status) {
   // WEEK4 process api
   proc_t *cur = proc_curr();
-  // 第一次“死亡”：转僵尸，不在此时释放资源（仍在使用自己的地址空间/内核栈）
-  proc_makezombie(cur, status);
+  proc_t *leader = cur->group_leader ? cur->group_leader : cur;
+  // 回收所有其它线程（不包含 leader）
+  for (proc_t *th = leader->thread_group; th; ) {
+    proc_t *next = th->thread_group;
+    thread_free(th);
+    th = next;
+  }
+
+  // 回收进程（主线程）资源并变僵尸
+  proc_makezombie(leader, status);
 
   // 主动让度到调度：以后不再被调度（READY/ RUNNING 之外），执行流终结
   INT(0x81);
@@ -138,16 +166,17 @@ void sys_exit_group(int status) {
 int sys_wait(int *status) {
   // WEEK4 process api
   proc_t *cur = proc_curr();
+  proc_t *leader = cur->group_leader ? cur->group_leader : cur;
 
   // 若没有任何子进程，直接返回 -1
-  if (cur->child_num == 0) return -1;
+  if (leader->child_num == 0) return -1;
 
   // 用信号量等待“至少一个子变僵尸”
   // 若已有僵尸：P 直接通过（value--）；若没有：P 会阻塞，等子 exit 时 V 唤醒
-  sem_p(&cur->zombie_sem);
+  sem_p(&leader->zombie_sem);
 
   // 走到这里，一定存在至少一个僵尸子
-  proc_t *z = proc_findzombie(cur);
+  proc_t *z = proc_findzombie(leader);
   assert(z && z->status == ZOMBIE);
 
   int pid = z->pid;
@@ -156,7 +185,7 @@ int sys_wait(int *status) {
   // 回收僵尸进程的资源与 PCB 槽位
   proc_free(z);
   // 父进程子数减一
-  if (cur->child_num > 0) cur->child_num--;
+  if (leader->child_num > 0) leader->child_num--;
 
   return pid;
 }
@@ -258,7 +287,67 @@ void sys_munmap(void *addr) {
 }
 
 int sys_clone(int (*entry)(void*), void *stack, void *arg, void (*ret_entry)(void)){
-  TODO();
+  // 1) 分配一个新的控制块
+  proc_t *cur = proc_curr();
+  proc_t *leader = cur->group_leader;
+  proc_t *th = proc_alloc();
+  if (!th) return -1;
+
+  // 2) 线程与进程组关系：共享同一进程（线程组）资源
+  th->tgid = leader->tgid;
+  th->group_leader = leader;
+  th->thread_group = leader->thread_group; // 头插到线程链表
+  leader->thread_group = th;
+  leader->thread_num++;
+
+  // 只有主线程的parent有效，普通线程parent设为NULL
+  th->parent = NULL;
+
+  // 同步一些进程级元数据（如brk），真实使用以leader为准
+  th->brk = leader->brk;
+
+  // 3) 线程共享地址空间：使用主线程的页表
+  //    proc_alloc()里给th分配了独立pgdir，这里按要求改为共享leader->pgdir。
+  //    注意：后续线程回收时，不能误释放共享pgdir；该策略在join/detach中处理。
+  if (th->pgdir) {
+    vm_teardown(th->pgdir);
+  }
+  th->pgdir = leader->pgdir;
+
+  // 4) 构造用户栈：
+  //    目标：从entry直接进入时，栈顶布局应为：
+  //      [esp]     = ret_entry
+  //      [esp + 4] = arg
+  //    因此，我们先“压”arg，再“压”ret_entry，最终esp = stack - 8
+  {
+    uintptr_t va;
+
+    // push arg
+    va = (uintptr_t)stack - sizeof(uint32_t);
+    uint32_t *pa_arg = (uint32_t *)vm_walk(leader->pgdir, va, 7);
+    if (!pa_arg) return -1;
+    *pa_arg = (uint32_t)(uintptr_t)arg;
+
+    // push ret_entry
+    va = (uintptr_t)stack - 2 * sizeof(uint32_t);
+    uint32_t *pa_ret = (uint32_t *)vm_walk(leader->pgdir, va, 7);
+    if (!pa_ret) return -1;
+    *pa_ret = (uint32_t)(uintptr_t)ret_entry;
+
+    // 5) 构造中断上下文：让线程从entry以用户态开始执行
+    Context *ctx = th->ctx;
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->cs = USEL(SEG_UCODE);
+    ctx->ds = USEL(SEG_UDATA);
+    ctx->ss = USEL(SEG_UDATA);
+    ctx->eip = (uint32_t)(uintptr_t)entry;
+    ctx->esp = (uint32_t)va; // 指向ret_entry
+    ctx->eflags = 0x202;
+  }
+
+  // 6) 就绪
+  proc_addready(th);
+  return th->pid;
 }
 
 int sys_join(int tid, void **retval) {
