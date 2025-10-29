@@ -23,10 +23,15 @@ void init_proc() {
   // WEEK5: semaphore
   sem_init(&pcb[0].zombie_sem, 0);
 
+  // WEEK7-thread
   pcb[0].tgid = pcb[0].pid;
   pcb[0].thread_num = 1;
   pcb[0].group_leader = &pcb[0];
   pcb[0].thread_group = NULL;
+
+  pcb[0].joinable = 1;
+  pcb[0].detached = 0;
+  sem_init(&pcb[0].join_sem, 0);
   // Lab2-1, set status and pgdir
   // Lab2-4, init zombie_sem
   // Lab3-2, set cwd
@@ -61,10 +66,15 @@ proc_t *proc_alloc() {
 
       for (int i = 0; i < MAX_USEM; ++i) p->usems[i] = NULL;
 
+      // WEEK7-thread
       p->tgid = p->pid;
       p->thread_num   = 1;
       p->group_leader = p;
       p->thread_group = NULL;
+
+      p->joinable = 1;
+      p->detached = 0;
+      sem_init(&p->join_sem, 0);
 
       return &pcb[i];
     }
@@ -130,14 +140,15 @@ void proc_copycurr(proc_t *proc) {
   // Lab3-1: dup opened files
   // Lab3-2: dup cwd
   // 1) 基准信息
-  proc_t *parent = proc_curr();
+  proc_t *caller = proc_curr();
+  proc_t *parent = caller->group_leader ? caller->group_leader : caller;
 
   // 2) 复制用户地址空间：把父进程在 [PHY_MEM, USR_MEM) 已映射的页
   //    按相同权限逐页克隆到 child->pgdir
   vm_copycurr(proc->pgdir);
 
   // 3) 复制“返回用户态”的中断上下文（保存在各自内核栈顶的 Context）
-  *proc->ctx = parent->kstack->ctx;//notify:这里引发了bug，详见issue
+  *proc->ctx = caller->kstack->ctx;//notify:这里引发了bug，详见issue
   proc->ctx->eax = 0;           // 子进程从 fork 返回 0
 
   // 4) 复制与进程内存相关的元数据（如 brk）
@@ -183,6 +194,21 @@ void proc_makezombie(proc_t *proc, int exitcode) {
   if (proc->parent) {
   sem_v(&proc->parent->zombie_sem);
   }
+
+  // WEEK7-thread: 如果是孤儿进程，交给内核回收
+  // 但是，未 detach 的线程即使 parent 为 NULL，也不应该交给内核回收
+  // 它们应该等待主线程通过 join 来回收
+  if (!proc->parent) {
+    proc_t *leader = proc->group_leader ? proc->group_leader : proc;
+    // 只有当它是进程（主线程）或者是 detach 的线程时，才交给内核回收
+    if (proc == leader || proc->detached) {
+      proc_set_kernel_parent(proc);
+    }
+    // 否则（未 detach 的普通线程），不设置 kernel parent，等待 join 回收
+  }
+
+  // WEEK7-thread: 唤醒等待join的线程
+  sem_v(&proc->join_sem);
 }
 
 proc_t *proc_findzombie(proc_t *proc) {
@@ -303,4 +329,37 @@ void thread_free(proc_t *thread) {
   // 将 PCB 槽位标记为空闲
   thread->pid    = -1;
   thread->status = UNUSED;
+}
+
+int thread_detach(int tid) {
+  proc_t *thread = pid2proc(tid);
+  if (!thread) return -1;
+
+  // 只能 detach 线程，不能 detach 主线程（进程）
+  if (thread->group_leader && thread->group_leader == thread) {
+    return -1;  // 主线程不能被 detach
+  }
+
+  thread->detached = 1;
+  thread->joinable = 0;  // detach 后不能再 join
+  return 0;
+}
+
+void proc_set_kernel_parent(proc_t *proc) {
+  proc_t *kernel = &pcb[0];  // 内核进程是 pcb[0]
+  proc->parent = kernel;
+  kernel->child_num++;
+}
+
+proc_t *pid2proc(int pid) {
+  Log("[DEBUG] pid2proc: searching for pid=%d\n", pid);
+  for (int i = 0; i < PROC_NUM; i++) {
+    if (pcb[i].pid == pid) {
+      Log("[DEBUG] pid2proc: found pid=%d at pcb[%d], status=%d\n", 
+          pid, i, pcb[i].status);
+      return &pcb[i];
+    }
+  }
+  Log("[DEBUG] pid2proc: pid=%d not found\n", pid);
+  return NULL;
 }

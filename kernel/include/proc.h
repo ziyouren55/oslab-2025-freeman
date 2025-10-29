@@ -49,6 +49,10 @@ typedef struct proc {
   struct proc *group_leader;  // 进程控制块指针，指向进程对应的主线程
   struct proc *thread_group;  // 链表指针，指向线程链表的下一个成员。
 
+  int joinable;       // 指示该线程能否被join，初始化为1，代表默认是能够被join的。
+  int detached;       // 指示该线程是否被detach了，初始化为0，代表默认是没有被detach的。
+  sem_t join_sem;     // 维护join信息的信号量，初始化为value=0
+
 
   //file_t *files[MAX_UFILE]; // Lab3-1
   //inode_t *cwd; // Lab3-2
@@ -71,5 +75,8 @@ int proc_allocfile(proc_t *proc);
 file_t *proc_getfile(proc_t *proc, int fd);
 void schedule(Context *ctx);
 void thread_free(proc_t *thread);
+int thread_detach(int tid);
+void proc_set_kernel_parent(proc_t *proc);
+proc_t *pid2proc(int pid);
 
 #endif

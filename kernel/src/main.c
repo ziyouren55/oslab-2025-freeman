@@ -37,6 +37,31 @@ void init_user_and_go()
   assert(load_user(proc->pgdir, proc->ctx, "sh", argv) == 0);
   proc_addready(proc);
   sti();
-  while (1)
-    ;
+  
+  // WEEK7-thread: kernel free all isolated processes or detached threads
+  proc_t *kernel = proc_curr();
+  // infinit loop
+  while(1){
+    proc_t *proc_child;
+    // Don't use zombie_sem cause there should always be one process being runnable.
+    cli(); // close interrupt first
+    while(!(proc_child = proc_findzombie(kernel))){
+      sti();
+      proc_yield();
+      cli();
+    }
+    sti();
+
+    // 判断是进程还是线程
+    if (proc_child->group_leader == proc_child) {
+      // 是进程（主线程），用 proc_free 回收
+      proc_free(proc_child);
+    } else {
+      // 是线程，用 thread_free 回收
+      thread_free(proc_child);
+    }
+
+    // 内核进程的子数减一
+    if (kernel->child_num > 0) kernel->child_num--;
+  }
 }

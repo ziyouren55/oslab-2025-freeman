@@ -72,23 +72,46 @@ void sys_sleep(int ticks) {
 
 int sys_exec(const char *path, char *const argv[]) {
   // TODO(); // WEEK2-interrupt, WEEK3-virtual-memory
-  proc_t *proc = proc_curr();
+  proc_t *cur = proc_curr();
+  proc_t *leader = cur->group_leader ? cur->group_leader : cur;
 
-  PD *pd_new = vm_alloc();                 // WEEK2: 还没有虚拟内存，先用 NULL
+  // 若在非主线程上调用 exec：交换内核栈，使“正在运行的栈”归属主线程
+  if (cur != leader) {
+    kstack_t *ks_cur = cur->kstack, *ks_leader = leader->kstack;
+    cur->kstack = ks_leader;
+    leader->kstack = ks_cur;
+    cur->ctx = &cur->kstack->ctx;
+    leader->ctx = &leader->kstack->ctx;
+  }
+  
+  // WEEK2: 还没有虚拟内存，先用 NULL
+  PD *pd_new = vm_alloc();
+  if (!pd_new) return -1;
 
-  if (load_user(pd_new, proc->ctx, path, (char *const *)argv) != 0) {
+  if (load_user(pd_new, leader->ctx, path, (char *const *)argv) != 0) {
     // WEEK3-virtual-memory: 如果这里曾经分配过新页目录，记得释放
     vm_teardown(pd_new);
     return -1;
   }
-  PD *pd_old = proc->pgdir;
-  proc->pgdir = pd_new;
-  set_cr3(proc->pgdir); 
-  set_tss(KSEL(SEG_KDATA), (uint32_t)proc->kstack + PGSIZE);
 
+  // 切换到新页表，再销毁旧页表
+  PD *pd_old = leader->pgdir;
+  leader->pgdir = pd_new;
+  set_cr3(leader->pgdir);
+  set_tss(KSEL(SEG_KDATA), (uint32_t)STACK_TOP(leader->kstack));
   if (pd_old) vm_teardown(pd_old);
 
-  irq_iret(proc->ctx);
+  // 一次性销毁除主线程外的所有线程
+  for (proc_t *th = leader->thread_group; th; ) {
+    proc_t *next = th->thread_group;
+    thread_free(th);
+    th = next;
+  }
+  leader->thread_group = NULL;
+  leader->thread_num = 1;
+
+  // 进入新程序
+  proc_run(leader);  // 不返回
   // DEFAULT
   printf("sys_exec is not implemented yet.");
   printf("sys_exec: unreachable\n");
@@ -127,10 +150,29 @@ void sys_exit(int status) {
 
   if (cur != leader) {
     // 普通线程：只退出自己
-    if (leader->thread_num > 0) leader->thread_num--;
-    proc_makezombie(cur, status);
-    INT(0x81);
-    assert(0 && "unreachable after thread_exit");
+    if (cur->detached) {
+      // detach 的线程：从线程链表中删除，交给内核回收
+      // 从 leader 的线程链表中摘除
+      proc_t **pp = &leader->thread_group;
+      while (*pp) {
+        if (*pp == cur) {
+          *pp = cur->thread_group;  // 跳过当前节点
+          break;
+        }
+        pp = &(*pp)->thread_group;
+      }
+      if (leader->thread_num > 0) leader->thread_num--;
+      proc_set_kernel_parent(cur);  // 交给内核回收
+      proc_makezombie(cur, status);
+      INT(0x81);
+      assert(0 && "unreachable after detached thread_exit");
+    } else {
+      // 未 detach 的普通线程：正常退出，等主线程回收
+      if (leader->thread_num > 0) leader->thread_num--;
+      proc_makezombie(cur, status);  // 这里唤醒 join_sem
+      INT(0x81);
+      assert(0 && "unreachable after thread_exit");
+    }
   } else {
     // 主线程：需要等所有其它线程都退出后再统一回收
     while (leader->thread_num > 1) {
@@ -199,7 +241,8 @@ int sys_sem_open(int value) {
   if (id < 0) return -1;
   usem_t *u = usem_alloc(value);
   if (!u) return -1;
-  cur->usems[id] = u;
+  proc_t *leader = cur->group_leader ? cur->group_leader : cur;
+  leader->usems[id] = u;  // 资源挂到主线程
   return id;
 }
 
@@ -233,7 +276,8 @@ int sys_sem_close(int sem_id) {
   usem_t *u = proc_getusem(cur, sem_id);
   if (!u) return -1;
   usem_close(u);
-  cur->usems[sem_id] = NULL;
+  proc_t *leader = cur->group_leader ? cur->group_leader : cur;
+  leader->usems[sem_id] = NULL;
   return 0;
 }
 
@@ -351,15 +395,77 @@ int sys_clone(int (*entry)(void*), void *stack, void *arg, void (*ret_entry)(voi
 }
 
 int sys_join(int tid, void **retval) {
-  TODO();
+
+  proc_t *caller = proc_curr();
+  
+  Log("[DEBUG] sys_join: caller=%d, tid=%d, retval=%p\n", 
+      caller->pid, tid, retval);
+  
+  proc_t *target = pid2proc(tid);
+
+  Log("[DEBUG] sys_join: pid2proc(%d) returned %p\n", tid, target);
+
+  // 检查目标线程是否存在
+  if (!target) return 3;  // ESRCH
+
+  Log("[DEBUG] sys_join: target found, pid=%d, status=%d, joinable=%d\n",
+    target->pid, target->status, target->joinable);
+
+  // 不能 join 自己
+  if (target == caller) return 3;  // ESRCH
+
+  // 检查是否可以 join
+  if (!target->joinable) return 3;  // ESRCH
+
+  // 设置为不可 join（每个线程只能被 join 一次）
+  target->joinable = 0;
+
+  // 等待目标线程结束（P 操作会阻塞直到 target 退出时 V）
+  sem_p(&target->join_sem);
+
+  Log("[DEBUG] sys_join: thread %d finished, exit_code=%d, target->pid=%d\n",
+    tid, target->exit_code, target->pid);
+
+  // 设置返回值 - 直接写入用户空间（与 sys_wait 一致）
+  if (retval) {
+    Log("[DEBUG] sys_join: writing to retval=%p, value=%p\n", 
+      retval, (void *)(uintptr_t)target->exit_code);
+    *retval = (void *)(uintptr_t)target->exit_code;
+  }
+  return 0;
 }
 
 int sys_detach(int tid) {
-  TODO();
+  return thread_detach(tid);
 }
 
 int sys_kill(int pid) {
-  TODO();
+  proc_t *target = pid2proc(pid);
+  if (!target) return -1;
+
+  // 只能 kill 进程（主线程），不能 kill 线程
+  if (target->group_leader != target) {
+    return -1;  // 不是主线程
+  }
+
+  // 释放进程拥有的所有线程
+  for (proc_t *th = target->thread_group; th; ) {
+    proc_t *next = th->thread_group;
+    thread_free(th);
+    th = next;
+  }
+  target->thread_group = NULL;
+  target->thread_num = 1;
+
+  // 标记为 ZOMBIE，退出码为 9（与 Linux 对齐）
+  proc_makezombie(target, 9);
+
+  // 如果杀死的进程正在运行，需要调度
+  if (target == proc_curr()) {
+    INT(0x81);
+  }
+
+  return 0;
 }
 
 int sys_cv_open() {
