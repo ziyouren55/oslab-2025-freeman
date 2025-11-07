@@ -492,7 +492,6 @@ int sys_kill(int pid, int signo) {
 int sys_sigaction(int signo, const void *act, void **oldact){
   // WEEK8-signal: set new signal action handler
   if (signo < 0 || signo >= SIGNAL_NUM) return 22;           // EINVAL
-  if (signo == SIGSTOP || signo == SIGCONT || signo == SIGKILL) return 22;
 
   proc_t *proc = proc_curr();
   if (!proc) return -1;
