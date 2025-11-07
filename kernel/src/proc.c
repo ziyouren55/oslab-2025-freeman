@@ -32,6 +32,13 @@ void init_proc() {
   pcb[0].joinable = 1;
   pcb[0].detached = 0;
   sem_init(&pcb[0].join_sem, 0);
+
+  // WEEK8-signal
+  pcb[0].sigblocked = 0;
+  for (int i = 0; i < SIGNAL_NUM; i++) {
+    pcb[0].sigaction[i] = handle_signal;
+  }
+  list_init(&pcb[0].sigpending_queue);
   // Lab2-1, set status and pgdir
   // Lab2-4, init zombie_sem
   // Lab3-2, set cwd
@@ -76,6 +83,13 @@ proc_t *proc_alloc() {
       p->detached = 0;
       sem_init(&p->join_sem, 0);
 
+      // WEEK8-signal
+      p->sigblocked = 0;
+      for (int i = 0; i < SIGNAL_NUM; i++) {
+        p->sigaction[i] = handle_signal;
+      }
+      list_init(&p->sigpending_queue);
+
       return &pcb[i];
     }
   }
@@ -105,6 +119,16 @@ void proc_free(proc_t *proc) {
   p->parent    = NULL;
   p->child_num = 0;
 
+  // WEEK8-signal
+  while(!list_empty(&p->sigpending_queue)){
+    list_dequeue(&p->sigpending_queue);
+  }
+  list_init(&p->sigpending_queue);
+  p->sigblocked = 0;
+  for (int i = 0; i < SIGNAL_NUM; i++) {
+    p->sigaction[i] = handle_signal;
+  }
+
   // 4) 最后把状态置 UNUSED，释放 PCB 槽位
   p->status = UNUSED;
 }
@@ -119,6 +143,8 @@ void proc_run(proc_t *proc) {
   curr = proc;
   set_cr3(proc->pgdir);
   set_tss(KSEL(SEG_KDATA), (uint32_t)STACK_TOP(proc->kstack));
+  // WEEK8-signal
+  do_signal(proc);
   irq_iret(proc->ctx);
 }
 
@@ -309,6 +335,16 @@ void thread_free(proc_t *thread) {
   // 线程数减一（保护性写法）
   if (leader->thread_num > 0) leader->thread_num--;
 
+  // WEEK8-signal
+  while(!list_empty(&thread->sigpending_queue)){
+    list_dequeue(&thread->sigpending_queue);
+  }
+  list_init(&thread->sigpending_queue);
+  thread->sigblocked = 0;
+  for (int i = 0; i < SIGNAL_NUM; i++) {
+    thread->sigaction[i] = handle_signal;
+  }
+
   // 回收该线程的内核栈与清理控制块；不动 pgdir/usems 等进程资源
   if (thread->kstack) {
     kfree(thread->kstack);
@@ -362,4 +398,72 @@ proc_t *pid2proc(int pid) {
   }
   Log("[DEBUG] pid2proc: pid=%d not found\n", pid);
   return NULL;
+}
+
+void do_signal(proc_t *proc) {
+  if (!proc) return;
+
+  list_t *head = &proc->sigpending_queue;
+  for (list_t *node = head->next; node != head; node = node->next) {
+    int signo = (int)(uintptr_t)node->ptr;
+    if (signo < 0 || signo >= SIGNAL_NUM) {
+      list_t *bad = node;
+      node = node->prev;
+      list_remove(head, bad);
+      continue;
+    }
+    if ((proc->sigblocked >> signo) & 1) continue;
+
+    list_remove(head, node);
+    void (*handler)(int, proc_t *) = proc->sigaction[signo];
+    if (!handler) handler = handle_signal;
+    handler(signo, proc);
+    break;
+  }
+}
+
+void handle_signal(int signo, proc_t *proc) {
+  assert(signo >= 0 && signo < SIGNAL_NUM);
+  switch (signo) {
+    case SIGSTOP:
+      proc->status = BLOCKED;
+      if (proc == proc_curr()) {
+        INT(0x81);
+      }
+      break;
+    case SIGCONT:
+      if(proc->status == BLOCKED) {
+        proc_addready(proc);
+      }
+      break;
+    case SIGKILL:
+      proc_t *leader = proc->group_leader ? proc->group_leader : proc;
+      for (proc_t *th = leader->thread_group; th; ) {
+        proc_t *next = th->thread_group;
+        thread_free(th);
+        th = next;
+      }
+      leader->thread_group = NULL;
+      leader->thread_num = 1;
+      proc_makezombie(leader, 9);   // 与先前版本一致
+
+      proc_t *current = proc_curr();
+      if (current == leader || current->group_leader == leader) {
+        INT(0x81);
+      }
+      break;
+    case SIGUSR1:
+      printf("Signal SIGUSR1 in proc %d is not defined.\n", proc_curr()->tgid);
+      break;
+    case SIGUSR2:
+      printf("Signal SIGUSR2 in proc %d is not defined.\n", proc_curr()->tgid);
+      break;
+    case SIGUSR3:
+      printf("Signal SIGUSR3 in proc %d is not defined.\n", proc_curr()->tgid);
+      break;
+    default:
+      printf("Received an invalid signal number: %d\n", signo);
+      panic("Signal error");
+      break;
+  }
 }

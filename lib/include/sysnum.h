@@ -44,6 +44,10 @@
 #define SYS_spinlock_release 40
 #define SYS_spinlock_close   41
 
-#define NR_SYS         42
+// WEEK8-signal
+#define SYS_sigaction        42
+#define SYS_sigprocmask      43
+
+#define NR_SYS         44
 
 #endif

@@ -140,8 +140,17 @@ void thread_exit(int status){
   while (1) ;
 }
 
-int kill(int pid) {
-  return (int)syscall(SYS_kill, (size_t)pid, 0, 0, 0, 0);
+// WEEK8-signal
+int kill(int pid, int signo) {
+  return (int)syscall(SYS_kill, (size_t)pid, (size_t)signo, 0, 0, 0);
+}
+
+int sigaction(int signo, const void *act, void **oldact){
+  return (int)syscall(SYS_sigaction, (size_t)signo, (size_t)act, (size_t)oldact, 0, 0);
+}
+
+int sigprocmask(int how, const int set, int *oldset){
+  return (int)syscall(SYS_sigprocmask, (size_t)how, (size_t)set, (size_t)oldset, 0, 0);
 }
 
 int cv_open() {

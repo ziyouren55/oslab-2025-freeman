@@ -37,7 +37,12 @@ int clone(int (*entry)(void*), void *stack, void *arg);
 int join(int tid, void **retval);
 int detach(int tid);
 void thread_exit(int status) __attribute__((noreturn));
-int kill(int pid);
+
+// WEEK8-signal
+int kill(int pid, int signo);
+int sigaction(int signo, const void *act, void **oldact);
+int sigprocmask(int how, const int set, int *oldset);
+
 int cv_open();
 int cv_wait(int cv_id, int sem_id);
 int cv_sig(int cv_id);

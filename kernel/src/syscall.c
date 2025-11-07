@@ -439,32 +439,103 @@ int sys_detach(int tid) {
   return thread_detach(tid);
 }
 
-int sys_kill(int pid) {
+int sys_kill(int pid, int signo) {
+  // proc_t *target = pid2proc(pid);
+  // if (!target) return -1;
+
+  // // 只能 kill 进程（主线程），不能 kill 线程
+  // if (target->group_leader != target) {
+  //   return -1;  // 不是主线程
+  // }
+
+  // // 释放进程拥有的所有线程
+  // for (proc_t *th = target->thread_group; th; ) {
+  //   proc_t *next = th->thread_group;
+  //   thread_free(th);
+  //   th = next;
+  // }
+  // target->thread_group = NULL;
+  // target->thread_num = 1;
+
+  // // 标记为 ZOMBIE，退出码为 9（与 Linux 对齐）
+  // proc_makezombie(target, 9);
+
+  // // 如果杀死的进程正在运行，需要调度
+  // if (target == proc_curr()) {
+  //   INT(0x81);
+  // }
+
+  // return 0;
+
+  // WEEK8-signal
   proc_t *target = pid2proc(pid);
-  if (!target) return -1;
+  if (!target) return 3;                  // ESRCH
 
-  // 只能 kill 进程（主线程），不能 kill 线程
-  if (target->group_leader != target) {
-    return -1;  // 不是主线程
+  if (signo < 0 || signo >= SIGNAL_NUM) return 22;  // EINVAL
+
+  void (*handler)(int, proc_t *) = target->sigaction[signo];
+  if (!handler) handler = handle_signal;
+
+  if (signo == SIGSTOP || signo == SIGCONT || signo == SIGKILL) {
+    handler(signo, target);
+    return 0;
   }
 
-  // 释放进程拥有的所有线程
-  for (proc_t *th = target->thread_group; th; ) {
-    proc_t *next = th->thread_group;
-    thread_free(th);
-    th = next;
+  list_t *head = &target->sigpending_queue;
+  for (list_t *node = head->next; node != head; node = node->next) {
+    if ((int)(uintptr_t)node->ptr == signo) return 0;   // 已掛起就不重複入隊
   }
-  target->thread_group = NULL;
-  target->thread_num = 1;
+  list_enqueue(head, (void *)(uintptr_t)signo);
+  return 0;
+}
 
-  // 标记为 ZOMBIE，退出码为 9（与 Linux 对齐）
-  proc_makezombie(target, 9);
+int sys_sigaction(int signo, const void *act, void **oldact){
+  // WEEK8-signal: set new signal action handler
+  if (signo < 0 || signo >= SIGNAL_NUM) return 22;           // EINVAL
+  if (signo == SIGSTOP || signo == SIGCONT || signo == SIGKILL) return 22;
 
-  // 如果杀死的进程正在运行，需要调度
-  if (target == proc_curr()) {
-    INT(0x81);
+  proc_t *proc = proc_curr();
+  if (!proc) return -1;
+
+  if (oldact) {
+    *oldact = (void *)proc->sigaction[signo];
   }
 
+  if (act) {
+    proc->sigaction[signo] = (void (*)(int, proc_t *))act;
+  } else {
+    proc->sigaction[signo] = handle_signal;
+  }
+  return 0;
+}
+
+int sys_sigprocmask(int how, const int set, int *oldset){
+  // WEEK8-signal: set new signal action handler
+  if (how != SIG_BLOCK && how != SIG_UNBLOCK && how != SIG_SETMASK) return 22;
+
+  proc_t *proc = proc_curr();
+  if (!proc) return -1;
+
+  if (oldset) {
+    *oldset = proc->sigblocked;
+  }
+
+  const int unblockable = (1 << SIGSTOP) | (1 << SIGCONT) | (1 << SIGKILL);
+  int mask = set & ~unblockable;
+
+  switch (how) {
+    case SIG_BLOCK:
+      proc->sigblocked |= mask;
+      break;
+    case SIG_UNBLOCK:
+      proc->sigblocked &= ~mask;
+      break;
+    case SIG_SETMASK:
+      proc->sigblocked = mask;
+      break;
+  }
+
+  proc->sigblocked &= ~unblockable;
   return 0;
 }
 
@@ -581,6 +652,11 @@ void *syscall_handle[NR_SYS] = {
   [SYS_join] = sys_join,
   [SYS_detach] = sys_detach,
   [SYS_kill] = sys_kill,
+
+  // WEEK8-signal
+  [SYS_sigaction] = sys_sigaction,
+  [SYS_sigprocmask] = sys_sigprocmask,
+
   [SYS_cv_open] = sys_cv_open,
   [SYS_cv_wait] = sys_cv_wait,
   [SYS_cv_sig] = sys_cv_sig,
