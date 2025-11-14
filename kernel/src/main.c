@@ -19,7 +19,7 @@ int main()
   init_cte();   // uncomment me at WEEK2-interrupt
   init_timer(); // uncomment me at WEEK2-interrupt
   init_proc();  // uncomment me at WEEK1-os-start
-  // init_dev(); // uncomment me at Lab3-1
+  init_dev(); // uncomment me at Lab3-1
   printf("Hello from OS!\n");
   init_user_and_go();
   panic("should never come back");
