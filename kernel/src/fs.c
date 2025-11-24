@@ -533,23 +533,18 @@ static uint32_t iwalk(inode_t *inode, uint32_t no)
   no -= NDIRECT;
   if (no < NINDIRECT)
   {
-    Log("iwalk_in_NDIREC\n");
+    // Log("iwalk_in_NDIREC\n");  // 注释掉以节省栈空间（避免 vcprintf 的 512 字节缓冲区）
     // indirect address
-    if (inode->dinode->addrs[NDIRECT] == 0)
-    {
-      inode->dinode->addrs[NDIRECT] = balloc();
-      bzero(inode->dinode->addrs[NDIRECT]);
-      iupdate(inode);
+    uint32_t indirect_entry;
+    bread(&indirect_entry, sizeof(uint32_t), 
+          inode->dinode->addrs[NDIRECT], no * sizeof(uint32_t));
+    if (indirect_entry == 0) {
+        indirect_entry = balloc();
+        bzero(indirect_entry);
+        bwrite(&indirect_entry, sizeof(uint32_t), 
+               inode->dinode->addrs[NDIRECT], no * sizeof(uint32_t));
     }
-    uint32_t indirect[NINDIRECT];
-    bread(indirect, sizeof indirect, inode->dinode->addrs[NDIRECT], 0);
-    if (indirect[no] == 0)
-    {
-      indirect[no] = balloc();
-      bzero(indirect[no]);
-      bwrite(indirect, sizeof indirect, inode->dinode->addrs[NDIRECT], 0);
-    }
-    return indirect[no];
+    return indirect_entry;
   }
   assert(0); // file too big, not need to handle this case
 }
@@ -641,7 +636,7 @@ void itrunc(inode_t *inode)
   }
   if (inode->dinode->addrs[NDIRECT])
   {
-    uint32_t indirect[NINDIRECT];
+    static uint32_t indirect[NINDIRECT];  // 使用 static 避免占用栈空间
     bread(indirect, sizeof indirect, inode->dinode->addrs[NDIRECT], 0);
     for (int i = 0; i < NINDIRECT; ++i)
     {
