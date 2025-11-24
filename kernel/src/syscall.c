@@ -376,8 +376,31 @@ int sys_fstat(int fd, struct stat *st) {
   return 0;
 }
 
+// 是改变当前进程的cwd为path这一路径指向的目录，成功返回0，失败返回-1
 int sys_chdir(const char *path) {
-  TODO(); // Lab3-2
+  // WEEK10-file
+  if (!path) return -1;
+
+  inode_t *ip = iopen(path, TYPE_NONE);
+  Log("iopen_in_sys_chdir\n");
+  if (!ip) return -1;
+  if (itype(ip) != TYPE_DIR) {
+    iclose(ip);
+    return -1;
+  }
+
+  proc_t *cur = proc_curr();
+  proc_t *leader = (cur && cur->group_leader) ? cur->group_leader : cur;
+  if (!leader) {
+    iclose(ip);
+    return -1;
+  }
+
+  if (leader->cwd) {
+    iclose(leader->cwd);
+  }
+  leader->cwd = ip;
+  return 0;
 }
 
 int sys_unlink(const char *path) {

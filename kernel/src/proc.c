@@ -41,7 +41,10 @@ void init_proc() {
   list_init(&pcb[0].sigpending_queue);
   // Lab2-1, set status and pgdir
   // Lab2-4, init zombie_sem
-  // Lab3-2, set cwd
+
+  // WEEK10-file, set cwd
+  pcb[0].cwd = iopen("/", TYPE_NONE);
+  assert(pcb[0].cwd);
 }
 
 proc_t *proc_alloc() {
@@ -57,13 +60,13 @@ proc_t *proc_alloc() {
       p->pid = next_pid++;//todo:考虑要不要维护next_pid溢出
 
       // 1) 分配独立的页目录（复用低端恒等映射）
-      Log("proc_alloc_vm_alloc\n");
+      // Log("proc_alloc_vm_alloc\n");
       p->pgdir = vm_alloc();                  // 失败可直接 panic 或返回 NULL，由你风格决定:contentReference[oaicite:8]{index=8}
-      Log("proc_alloc_vm_alloc-after\n");
+      // Log("proc_alloc_vm_alloc-after\n");
       // 2) 分配独立内核栈（1 页），并把 ctx 指过去
       p->kstack = (kstack_t *)kalloc();       // 每个进程一页内核栈（用于中断/陷入）:contentReference[oaicite:9]{index=9}
       panic_on(p->kstack == NULL, "kstack alloc fail");
-      Log("proc_alloc_kalloc_after1\n");
+      // Log("proc_alloc_kalloc_after1\n");
 
       p->ctx = &p->kstack->ctx;
 
@@ -94,6 +97,9 @@ proc_t *proc_alloc() {
       for (int i = 0; i < MAX_UFILE; i++) {
         p->files[i] = NULL;
       }
+
+      // WEEK10-file
+      p->cwd = NULL;
 
       return &pcb[i];
     }
@@ -202,6 +208,9 @@ void proc_copycurr(proc_t *proc) {
       proc->files[i] = fdup(f);
     }
   }
+
+  // WEEK10-file
+  proc->cwd = parent->cwd ? idup(parent->cwd) : NULL;
 }
 
 void proc_makezombie(proc_t *proc, int exitcode) {
@@ -213,6 +222,12 @@ void proc_makezombie(proc_t *proc, int exitcode) {
   // Lab3-2: close cwd
   proc->status    = ZOMBIE;
   proc->exit_code = exitcode;
+
+  // WEEK10-file
+  if (proc->cwd) {
+    iclose(proc->cwd);
+    proc->cwd = NULL;
+  }
 
   // 2) 孤儿处理（必做版本：把所有孩子的 parent 置 NULL）
   for (int i = 0; i < PROC_NUM; i++) {

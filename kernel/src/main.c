@@ -30,6 +30,11 @@ void init_user_and_go()
   // WEEK2: interrupt
   proc_t *proc = proc_alloc();
   assert(proc);
+
+  // WEEK10-file
+  proc->cwd = iopen("/", TYPE_NONE);
+  assert(proc->cwd);
+  
   // 1. without args
   static char *argv[] = {"sh", NULL};
   Log("proc_run_be\n");

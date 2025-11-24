@@ -44,21 +44,26 @@ void panic(const char *msg) {
 #define NDIRECT   12
 #define NINDIRECT (BLK_SIZE / sizeof(uint32_t))
 
-#define TYPE_NONE 0
-#define TYPE_FILE 1
-#define TYPE_DIR  2
-#define TYPE_DEV  3
+#define TYPE_NONE    0
+#define TYPE_FILE    1
+#define TYPE_DIR     2
+#define TYPE_DEV     3
+#define TYPE_PIPE    4
+#define TYPE_FIFO    5
+#define TYPE_SYMLINK 6
 
 #define MIN(a, b) ((a) > (b) ? (b) : (a))
 #define MAX(a, b) ((a) < (b) ? (b) : (a))
 
 // block
+// 代表一个逻辑块，大小为BLK_SIZE（4KiB）
+// 是一个联合体，你可以使用u8buf按字节操作也可以使用u32buf按4字节操作
 typedef union {
   uint8_t  u8buf[BLK_SIZE];
   uint32_t u32buf[BLK_SIZE / 4];
 } blk_t;
 
-// super block
+// super block，我们只是用它的前16字节存放数据，其实没什么大用，因为都是定值
 typedef struct {
   uint32_t bitmap; // block num of bitmap
   uint32_t istart; // start block no of inode blocks
@@ -67,11 +72,16 @@ typedef struct {
 } sb_t;
 
 // on-disk inode
-typedef struct {
-  uint32_t type;   // file type
-  uint32_t device; // if it is a dev, its dev_id
+// inode在磁盘上的结构，和前面介绍的一致
+typedef struct dinode {
+  uint16_t type;   // file type
+  uint16_t link_count; // link count for hard link
+  union {
+    uint32_t device;   // dev_id for device files
+    uint32_t pipe;     // pipe addr for FIFO files
+  };
   uint32_t size;   // file size
-  uint32_t addrs[NDIRECT + 1]; // data block addresses, 12 direct and 1 indirect
+  uint32_t addrs[NDIRECT + 1]; // data block addresses, 12 direct and 1 first indirect
 } dinode_t;
 
 // directory is a file containing a sequence of dirent structures
@@ -82,18 +92,20 @@ typedef struct {
   char name[MAX_NAME + 1]; // name of the file
 } dirent_t;
 
-struct {blk_t blocks[IMG_BLK];} *img; // pointor to the img mapped memory
-sb_t *sb; // pointor to the super block
-blk_t *bitmap; // pointor to the bitmap block
-dinode_t *root; // pointor to the root dir's inode
+struct {blk_t blocks[IMG_BLK];} *img; // 指向目标文件映射到的内存地址
+sb_t *sb; // 指向super block映射到的内存地址
+blk_t *bitmap; // 指向bitmap映射到的内存地址
+dinode_t *root; // 指向根目录的inode映射到的内存地址
 
 // get the pointer to the memory of block no
+// 返回编号为no的逻辑块映射到的内存地址
 static inline blk_t *bget(uint32_t no) {
   assert(no >= BLK_OFF);
   return &(img->blocks[no - BLK_OFF]);
 }
 
 // get the pointer to the memory of inode no
+// 返回编号为no的inode映射到的内存地址
 static inline dinode_t *iget(uint32_t no) {
   return (dinode_t*)&(bget(no/IPERBLK + INODE_START)->u8buf[(no%IPERBLK)*sizeof(dinode_t)]);
 }
@@ -145,6 +157,7 @@ void init_disk() {
   iappend(root, &dirent, sizeof dirent);
 }
 
+// 申请一个空闲的逻辑块，设置bitmap中它的对应位，返回其编号（可以看到是从64号依次申请）
 uint32_t balloc() {
   // alloc a unused block, mark it on bitmap, then return its no
   static uint32_t next_blk = 64;
@@ -153,6 +166,7 @@ uint32_t balloc() {
   return next_blk++;
 }
 
+// 申请一个空闲的inode，设置其type，返回其编号（可以看到是从1号依次申请）
 uint32_t ialloc(int type) {
   // alloc a unused inode, return its no
   // first inode always unused, because dirent's inode 0 mark invalid
@@ -163,38 +177,69 @@ uint32_t ialloc(int type) {
 }
 
 blk_t *iwalk(dinode_t *file, uint32_t blk_no) {
-  // return the pointer to the file's data's blk_no th block, if no, alloc it
+  // 返回文件数据的第 blk_no 个数据块，若不存在则分配
   if (blk_no < NDIRECT) {
-    // direct address
-    TODO();
+    // 处理直接块
+    if (file->addrs[blk_no] == 0) {
+      file->addrs[blk_no] = balloc();
+      // 为新数据块清零，避免脏数据
+      memset(bget(file->addrs[blk_no])->u8buf, 0, BLK_SIZE);
+    }
+    return bget(file->addrs[blk_no]);
   }
   blk_no -= NDIRECT;
   if (blk_no < NINDIRECT) {
-    // indirect address
-    TODO();
+    // 处理一级间接块
+    if (file->addrs[NDIRECT] == 0) {
+      file->addrs[NDIRECT] = balloc();
+      // 新间接表要整块清零，避免随机指针
+      memset(bget(file->addrs[NDIRECT])->u8buf, 0, BLK_SIZE);
+    }
+    blk_t *indirect = bget(file->addrs[NDIRECT]);
+    if (indirect->u32buf[blk_no] == 0) {
+      indirect->u32buf[blk_no] = balloc();
+      memset(bget(indirect->u32buf[blk_no])->u8buf, 0, BLK_SIZE);
+    }
+    return bget(indirect->u32buf[blk_no]);
   }
   panic("file too big");
 }
 
 void iappend(dinode_t *file, const void *buf, uint32_t size) {
-  // append buf to file's data, remember to add file->size
-  // you can append block by block
-  TODO();
+  // 将 buf 追加写入文件，注意更新 file->size
+  // 循环按块写入，避免一次性跨多个块
+  const uint8_t *src = buf;
+  while (size > 0) {
+    uint32_t blk_idx = file->size / BLK_SIZE;
+    uint32_t blk_off = file->size % BLK_SIZE;
+    blk_t *blk = iwalk(file, blk_idx);
+    uint32_t chunk = MIN(size, BLK_SIZE - blk_off);
+    memcpy(blk->u8buf + blk_off, src, chunk);
+    src += chunk;
+    size -= chunk;
+    file->size += chunk;
+  }
 }
 
+// 是把文件添加到我们磁盘的根目录里
 void add_file(char *path) {
   static uint8_t buf[BLK_SIZE];
   FILE *fp = fopen(path, "rb");
   if (!fp) panic("file not exist");
-  // alloc a inode
+  // 为新文件分配 inode
   uint32_t inode_blk = ialloc(TYPE_FILE);
   dinode_t *inode = iget(inode_blk);
-  // append dirent to root dir
+  memset(inode, 0, sizeof *inode);
+  inode->type = TYPE_FILE;
+  // 将目录项写入根目录
   dirent_t dirent;
   dirent.inode = inode_blk;
   strcpy(dirent.name, basename(path));
   iappend(root, &dirent, sizeof dirent);
-  // write the file's data, first read it to buf then call iappend
-  TODO();
+  // 循环读取磁盘文件并写入镜像
+  size_t n;
+  while ((n = fread(buf, 1, sizeof buf, fp)) > 0) {
+    iappend(inode, buf, (uint32_t)n);
+  }
   fclose(fp);
 }

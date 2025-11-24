@@ -116,9 +116,9 @@ void *kalloc() {
   panic_on(free_list == NULL, "kalloc: out of kernel pages");
 
   FreePage *pg = free_list;
-  Log("kalloc_freelist_before\n");
+  // Log("kalloc_freelist_before\n");
   
-  Log("kalloc_freelist_after\n");
+  // Log("kalloc_freelist_after\n");
 
   uint32_t pa = (uint32_t)pg;
   guard_mark_used(pa);             // 若启用 P 位防护：先开 P=1|W 并刷新 TLB
@@ -162,7 +162,7 @@ void kfree(void *ptr) {
 PD *vm_alloc() {
   // WEEK3-virtual-memory: alloc a new pgdir, map memory under PHY_MEM identityly
   PD *pgdir = (PD *)kalloc();
-  Log("vm_alloc_kalloc-after\n");
+  // Log("vm_alloc_kalloc-after\n");
   panic_on(pgdir == NULL, "vm_alloc: no mem");
   memset(pgdir, 0, PGSIZE);
 
