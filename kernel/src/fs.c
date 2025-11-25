@@ -535,6 +535,14 @@ static uint32_t iwalk(inode_t *inode, uint32_t no)
   {
     // Log("iwalk_in_NDIREC\n");  // 注释掉以节省栈空间（避免 vcprintf 的 512 字节缓冲区）
     // indirect address
+    if (inode->dinode->addrs[NDIRECT] == 0)
+    {
+      // 分配间接块
+      inode->dinode->addrs[NDIRECT] = balloc();
+      bzero(inode->dinode->addrs[NDIRECT]);
+      iupdate(inode);
+    }
+    // 现在读取间接块中的条目
     uint32_t indirect_entry;
     bread(&indirect_entry, sizeof(uint32_t), 
           inode->dinode->addrs[NDIRECT], no * sizeof(uint32_t));
@@ -636,12 +644,13 @@ void itrunc(inode_t *inode)
   }
   if (inode->dinode->addrs[NDIRECT])
   {
-    static uint32_t indirect[NINDIRECT];  // 使用 static 避免占用栈空间
-    bread(indirect, sizeof indirect, inode->dinode->addrs[NDIRECT], 0);
+    uint32_t indirect_entry;
     for (int i = 0; i < NINDIRECT; ++i)
     {
-      if (indirect[i])
-        bfree(indirect[i]);
+      bread(&indirect_entry, sizeof(uint32_t), 
+            inode->dinode->addrs[NDIRECT], i * sizeof(uint32_t));
+      if (indirect_entry)
+        bfree(indirect_entry);
     }
     bfree(inode->dinode->addrs[NDIRECT]);
     inode->dinode->addrs[NDIRECT] = 0;

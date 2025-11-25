@@ -16,6 +16,7 @@ typedef struct monitor {
 monitor_t *monitor_ptr;
 
 void clear_file() {
+    unlink(FILENAME);
     int fd = open(FILENAME, O_WRONLY | O_CREATE);
     if (fd >= 0) {
         close(fd);  // 创建文件并清空内容
@@ -82,7 +83,6 @@ int thread_read(void* arg) {
     P(mutex);
     while (monitor_ptr->write_count < expected_count) {
         cv_wait(cv, mutex);
-        P(mutex);
     }
     cv_sigall(cv);
     V(mutex);
@@ -113,7 +113,7 @@ void run_threads() {
     void* stacks[NUM_THREADS];
     int thread_ids[NUM_THREADS];
     
-    // monitor_ptr->expected_count = NUM_THREADS;  // 设置期望的写入计数
+    monitor_ptr->expected_count = NUM_THREADS;  // 设置期望的写入计数
     
     // 创建多个写线程
     for (int i = 0; i < NUM_THREADS; ++i) {
@@ -158,8 +158,7 @@ int main() {
 
     monitor_ptr = mmap();
     monitor_ptr->expected_count = NUM_THREADS * NUM_PROCESSES;  // 设置期望的写入计数
-    monitor_ptr->write_count = 0;
-
+    
     // 创建多个进程
     for (int i = 0; i < NUM_PROCESSES; ++i) {
         pids[i] = fork();
